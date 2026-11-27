@@ -1,7 +1,18 @@
-import { type ComponentType } from 'react';
+import { lazy, type ComponentType } from 'react';
 import type { CardVisualProps, ThemeId, ZoneVisualProps } from '../types';
-import { EnvelopeCard, EnvelopeZone } from './EnvelopesTheme';
-import { BurgerCard, BurgerTableZone } from './BurgersTheme';
+
+const EnvelopeZone = lazy(() =>
+    import('./EnvelopesTheme').then((m) => ({ default: m.EnvelopeZone }))
+);
+const EnvelopeCard = lazy(() =>
+    import('./EnvelopesTheme').then((m) => ({ default: m.EnvelopeCard }))
+);
+const BurgerTableZone = lazy(() =>
+    import('./BurgersTheme').then((m) => ({ default: m.BurgerTableZone }))
+);
+const BurgerCard = lazy(() =>
+    import('./BurgersTheme').then((m) => ({ default: m.BurgerCard }))
+);
 
 export type ThemeConfig = {
     id: ThemeId;

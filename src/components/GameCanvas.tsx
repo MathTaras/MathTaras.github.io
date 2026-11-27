@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, Suspense, useEffect, useRef, useState } from 'react';
 import { Canvas, type ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows } from '@react-three/drei';
 import * as THREE from 'three';
 import type { Card, Zone } from '../types';
 import { type ThemeConfig } from '../themes';
+
+/** Нижче порогу — клік (toggle); вище — drag + persist drop. */
+const DRAG_THRESHOLD_PX = 6;
+/** Відстань у world-units, нижче якої lerp вважається завершеним (B3 idle skip). */
+const SETTLE_EPS = 0.004;
 
 function to3D(x: number, y: number): [number, number] {
     const wx = ((x - 450) / 450) * 6.8;
@@ -17,82 +22,119 @@ function to2D(wx: number, wz: number): { x: number; y: number } {
     return { x, y };
 }
 
+type PressState = {
+    cardId: string;
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    dx: number;
+    dz: number;
+    moved: boolean;
+    clickable: boolean;
+};
+
+/** Свіжа world-позиція під час drag — без React throttle і без round-trip to2D. */
+type DragLive = { id: string; wx: number; wz: number };
+
 type DraggableWrapperProps = {
     card: Card;
     index: number;
     theme: ThemeConfig;
     isDragging: boolean;
-    anyDragging: boolean;
-    onStartDrag: (e: ThreeEvent<PointerEvent>, wx: number, wz: number) => void;
+    anyGesture: boolean;
+    dragLiveRef: React.MutableRefObject<DragLive | null>;
+    onPressStart: (e: ThreeEvent<PointerEvent>, wx: number, wz: number) => void;
     onToggleOpen: (id: string) => void;
 };
 
-function DraggableWrapper({
+const DraggableWrapper = memo(function DraggableWrapper({
     card,
     index,
     theme,
     isDragging,
-    anyDragging,
-    onStartDrag,
+    anyGesture,
+    dragLiveRef,
+    onPressStart,
     onToggleOpen,
 }: DraggableWrapperProps) {
-    const [wx, wz] = to3D(card.x, card.y);
     const groupRef = useRef<THREE.Group>(null);
-    const pointerDownPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const initializedRef = useRef(false);
+    const invalidate = useThree((s) => s.invalidate);
+    const cardPosRef = useRef({ wx: 0, wz: 0 });
+    const isDraggingRef = useRef(isDragging);
+
+    const [baseWx, baseWz] = to3D(card.x, card.y);
+    cardPosRef.current = { wx: baseWx, wz: baseWz };
+    isDraggingRef.current = isDragging;
 
     const { CardComponent } = theme;
 
     useEffect(() => {
         if (!groupRef.current || initializedRef.current) return;
-        const isOnTable = wz > 0.6;
-        groupRef.current.position.set(wx, isOnTable ? 0.72 : 0.12, wz);
+        const isOnTable = baseWz > 0.6;
+        groupRef.current.position.set(baseWx, isOnTable ? 0.72 : 0.12, baseWz);
         initializedRef.current = true;
-    }, [wx, wz]);
+        invalidate();
+    }, [baseWx, baseWz, invalidate]);
 
-    useFrame((_, delta) => {
+    useEffect(() => {
+        invalidate();
+    }, [baseWx, baseWz, isDragging, card.isOpen, invalidate]);
+
+    useFrame((state, delta) => {
         if (!groupRef.current) return;
-        const isOnTable = wz > 0.6;
-        // Коли тягнемо — завжди тримаємо високо (1.35), щоб не зачіпати столи
-        const targetY = isDragging ? 1.35 : isOnTable ? 0.72 : 0.12;
-        const xzSpeed = isDragging ? Math.min(1, delta * 28) : Math.min(1, delta * 16);
 
-        groupRef.current.position.x = THREE.MathUtils.lerp(groupRef.current.position.x, wx, xzSpeed);
-        groupRef.current.position.y = THREE.MathUtils.lerp(
-            groupRef.current.position.y,
-            targetY,
-            Math.min(1, delta * 18)
-        );
-        groupRef.current.position.z = THREE.MathUtils.lerp(groupRef.current.position.z, wz, xzSpeed);
+        const live = dragLiveRef.current;
+        // live-ref з’являється одразу на pointermove — не чекаємо React isDragging
+        const useLive = Boolean(live && live.id === card.id);
+        const dragging = isDraggingRef.current || useLive;
+        const wx = useLive && live ? live.wx : cardPosRef.current.wx;
+        const wz = useLive && live ? live.wz : cardPosRef.current.wz;
+
+        const isOnTable = wz > 0.6;
+        const targetY = dragging ? 1.35 : isOnTable ? 0.72 : 0.12;
+        const pos = groupRef.current.position;
+
+        if (useLive) {
+            // Snap до курсора — без lerp (інакше «гума» + дьоргання)
+            pos.x = wx;
+            pos.z = wz;
+            pos.y = THREE.MathUtils.lerp(pos.y, targetY, Math.min(1, delta * 18));
+            state.invalidate();
+            return;
+        }
+
+        const dx = Math.abs(pos.x - wx);
+        const dy = Math.abs(pos.y - targetY);
+        const dz = Math.abs(pos.z - wz);
+
+        if (dx < SETTLE_EPS && dy < SETTLE_EPS && dz < SETTLE_EPS) {
+            pos.set(wx, targetY, wz);
+            return;
+        }
+
+        const xzSpeed = Math.min(1, delta * 16);
+        pos.x = THREE.MathUtils.lerp(pos.x, wx, xzSpeed);
+        pos.y = THREE.MathUtils.lerp(pos.y, targetY, Math.min(1, delta * 18));
+        pos.z = THREE.MathUtils.lerp(pos.z, wz, xzSpeed);
+        state.invalidate();
     });
 
     return (
         <group
             ref={groupRef}
             onPointerDown={(e) => {
-                if (anyDragging) return;
+                if (anyGesture) return;
                 e.stopPropagation();
-                pointerDownPos.current = { x: e.clientX, y: e.clientY };
-                onStartDrag(e, wx, wz);
-            }}
-            onPointerUp={(e) => {
-                if (!theme.clickableCards) return;
-                const dist = Math.hypot(
-                    e.clientX - pointerDownPos.current.x,
-                    e.clientY - pointerDownPos.current.y
-                );
-                if (dist < 5) {
-                    e.stopPropagation();
-                    onToggleOpen(card.id);
-                }
+                onPressStart(e, cardPosRef.current.wx, cardPosRef.current.wz);
             }}
             onPointerOver={() => {
-                if (!anyDragging) {
+                if (!anyGesture) {
                     document.body.style.cursor = theme.clickableCards ? 'pointer' : 'grab';
                 }
             }}
             onPointerOut={() => {
-                if (!anyDragging) document.body.style.cursor = 'auto';
+                if (!anyGesture) document.body.style.cursor = 'auto';
             }}
         >
             <CardComponent
@@ -103,70 +145,175 @@ function DraggableWrapper({
             />
         </group>
     );
-}
+});
 
-// Контролер перетягування, прив'язаний до window (ніколи не втрачає курсор)
+// Жест: capture + window; клік vs drag розводяться в onEndGesture (B1/B2)
 function GlobalDragController({
-    draggingId,
-    dragOffsetRef,
-    onCardMove,
-    onEndDrag,
+    gestureCardId,
+    pressRef,
+    activePointerIdRef,
+    dragLiveRef,
+    onDragMove,
+    onDragArmed,
+    onEndGesture,
 }: {
-    draggingId: string | null;
-    dragOffsetRef: React.MutableRefObject<{ dx: number; dz: number }>;
-    onCardMove: (id: string, x: number, y: number) => void;
-    onEndDrag: () => void;
+    gestureCardId: string | null;
+    pressRef: React.MutableRefObject<PressState | null>;
+    activePointerIdRef: React.MutableRefObject<number | null>;
+    dragLiveRef: React.MutableRefObject<DragLive | null>;
+    onDragMove: (id: string, x: number, y: number) => void;
+    onDragArmed: (id: string) => void;
+    onEndGesture: (reason: 'up' | 'cancel') => void;
 }) {
-    const { camera, gl } = useThree();
+    const { camera, gl, invalidate } = useThree();
     const raycaster = useRef(new THREE.Raycaster());
-    const dragPlane = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.35)); // Площина на висоті піднятої картки y = 1.35
+    const dragPlane = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.35));
     const intersectPoint = useRef(new THREE.Vector3());
-    const onCardMoveRef = useRef(onCardMove);
-    const onEndDragRef = useRef(onEndDrag);
+    const ndcRef = useRef(new THREE.Vector2());
+    const onDragMoveRef = useRef(onDragMove);
+    const onDragArmedRef = useRef(onDragArmed);
+    const onEndGestureRef = useRef(onEndGesture);
 
     useEffect(() => {
-        onCardMoveRef.current = onCardMove;
-        onEndDragRef.current = onEndDrag;
-    }, [onCardMove, onEndDrag]);
+        onDragMoveRef.current = onDragMove;
+        onDragArmedRef.current = onDragArmed;
+        onEndGestureRef.current = onEndGesture;
+    }, [onDragMove, onDragArmed, onEndGesture]);
 
     useEffect(() => {
-        if (!draggingId) return;
+        if (!gestureCardId) return;
+
+        const canvas = gl.domElement;
+        const pointerId = activePointerIdRef.current;
+        let ended = false;
+        invalidate();
+
+        if (pointerId != null) {
+            try {
+                canvas.setPointerCapture(pointerId);
+            } catch {
+                // У деяких iframe capture може не вдатися — window-слухачі все одно працюють
+            }
+        }
+
+        const endGesture = (reason: 'up' | 'cancel') => {
+            if (ended) return;
+            ended = true;
+
+            if (pointerId != null) {
+                try {
+                    if (canvas.hasPointerCapture(pointerId)) {
+                        canvas.releasePointerCapture(pointerId);
+                    }
+                } catch {
+                    // ignore
+                }
+            }
+            activePointerIdRef.current = null;
+            dragLiveRef.current = null;
+            onEndGestureRef.current(reason);
+        };
+
+        const isActivePointer = (e: PointerEvent) =>
+            pointerId == null || e.pointerId === pointerId;
 
         const handleWindowPointerMove = (e: PointerEvent) => {
-            const rect = gl.domElement.getBoundingClientRect();
-            const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-            const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+            if (!isActivePointer(e)) return;
 
-            raycaster.current.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+            const press = pressRef.current;
+            if (!press) return;
+
+            const dist = Math.hypot(e.clientX - press.startClientX, e.clientY - press.startClientY);
+            if (!press.moved && dist < DRAG_THRESHOLD_PX) return;
+
+            if (!press.moved) {
+                press.moved = true;
+                onDragArmedRef.current(press.cardId);
+            }
+
+            const rect = canvas.getBoundingClientRect();
+            ndcRef.current.set(
+                ((e.clientX - rect.left) / rect.width) * 2 - 1,
+                -((e.clientY - rect.top) / rect.height) * 2 + 1
+            );
+
+            raycaster.current.setFromCamera(ndcRef.current, camera);
             if (raycaster.current.ray.intersectPlane(dragPlane.current, intersectPoint.current)) {
                 const targetX = THREE.MathUtils.clamp(
-                    intersectPoint.current.x - dragOffsetRef.current.dx,
+                    intersectPoint.current.x - press.dx,
                     -7.2,
                     7.2
                 );
                 const targetZ = THREE.MathUtils.clamp(
-                    intersectPoint.current.z - dragOffsetRef.current.dz,
+                    intersectPoint.current.z - press.dz,
                     -3.5,
                     3.6
                 );
+                // Візуал одразу з world-coords; React/broadcast — через to2D
+                dragLiveRef.current = { id: press.cardId, wx: targetX, wz: targetZ };
                 const { x, y } = to2D(targetX, targetZ);
-                onCardMoveRef.current(draggingId, x, y);
+                onDragMoveRef.current(press.cardId, x, y);
+                invalidate();
             }
         };
 
-        const handleWindowPointerUp = () => {
-            onEndDragRef.current();
+        const handleWindowPointerUp = (e: PointerEvent) => {
+            if (!isActivePointer(e)) return;
+            endGesture('up');
+        };
+
+        const handlePointerCancel = (e: PointerEvent) => {
+            if (!isActivePointer(e)) return;
+            endGesture('cancel');
+        };
+
+        const handleLostPointerCapture = (e: PointerEvent) => {
+            if (!isActivePointer(e)) return;
+            // Лише якщо capture справді втрачено (не наш release після end)
+            if (ended) return;
+            endGesture('cancel');
         };
 
         window.addEventListener('pointermove', handleWindowPointerMove);
         window.addEventListener('pointerup', handleWindowPointerUp);
+        window.addEventListener('pointercancel', handlePointerCancel);
+        canvas.addEventListener('lostpointercapture', handleLostPointerCapture);
 
         return () => {
             window.removeEventListener('pointermove', handleWindowPointerMove);
             window.removeEventListener('pointerup', handleWindowPointerUp);
-        };
-    }, [draggingId, camera, gl, dragOffsetRef]);
+            window.removeEventListener('pointercancel', handlePointerCancel);
+            canvas.removeEventListener('lostpointercapture', handleLostPointerCapture);
 
+            if (pointerId != null) {
+                try {
+                    if (canvas.hasPointerCapture(pointerId)) {
+                        canvas.releasePointerCapture(pointerId);
+                    }
+                } catch {
+                    // ignore
+                }
+            }
+
+            // Unmount mid-gesture — не лишати stuck state; не toggle
+            if (!ended) {
+                ended = true;
+                activePointerIdRef.current = null;
+                dragLiveRef.current = null;
+                onEndGestureRef.current('cancel');
+            }
+        };
+    }, [gestureCardId, camera, gl, invalidate, pressRef, activePointerIdRef, dragLiveRef]);
+
+    return null;
+}
+
+/** Перший кадр після mount Canvas (frameloop=demand). */
+function KickFrame() {
+    const invalidate = useThree((s) => s.invalidate);
+    useEffect(() => {
+        invalidate();
+    }, [invalidate]);
     return null;
 }
 
@@ -189,10 +336,26 @@ export function GameCanvas({
     onCardToggleOpen,
     isPreview = false,
 }: GameCanvasProps) {
+    /** Активний жест (від pointerdown до up/cancel), ще не обов'язково drag. */
+    const [gestureCardId, setGestureCardId] = useState<string | null>(null);
+    /** Візуальний drag (підняття) — лише після порогу руху. */
     const [draggingId, setDraggingId] = useState<string | null>(null);
-    const dragOffsetRef = useRef<{ dx: number; dz: number }>({ dx: 0, dz: 0 });
+    const pressRef = useRef<PressState | null>(null);
+    const activePointerIdRef = useRef<number | null>(null);
+    const dragLiveRef = useRef<DragLive | null>(null);
+    const dragPlaneScratch = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.35));
+    const dragHitScratch = useRef(new THREE.Vector3());
 
     const { ZoneComponent } = theme;
+
+    useEffect(() => {
+        return () => {
+            document.body.style.cursor = 'auto';
+            activePointerIdRef.current = null;
+            pressRef.current = null;
+            dragLiveRef.current = null;
+        };
+    }, []);
 
     const getZonePosition = (index: number, total: number): [number, number, number] => {
         const spread = total === 1 ? 0 : total === 2 ? 7.6 : total === 3 ? 9.4 : 10.8;
@@ -203,29 +366,53 @@ export function GameCanvas({
     const zoneWidth =
         zones.length === 1 ? 4.8 : zones.length === 2 ? 4.2 : zones.length === 3 ? 3.1 : 2.4;
 
-    const handleEndDrag = () => {
+    const handleEndGesture = (reason: 'up' | 'cancel') => {
+        const press = pressRef.current;
+        pressRef.current = null;
+        activePointerIdRef.current = null;
+        dragLiveRef.current = null;
+        setGestureCardId(null);
         setDraggingId(null);
         document.body.style.cursor = 'auto';
-        onCardDrop();
+
+        if (!press) return;
+
+        // XOR: або persist після drag, або toggle по кліку — ніколи обидва (B2).
+        if (press.moved) {
+            onCardDrop();
+        } else if (reason === 'up' && press.clickable) {
+            onCardToggleOpen(press.cardId);
+        }
     };
+
+    const heavyScene = cards.length >= 12;
 
     return (
         <Canvas
-            dpr={[1, 1.5]}
+            frameloop="demand"
+            dpr={heavyScene ? [1, 1.25] : [1, 1.5]}
+            performance={{ min: 0.5 }}
             camera={{ position: [0, 8.2, 14.2], fov: 40 }}
             onCreated={({ camera }) => camera.lookAt(0, 0.3, -0.2)}
             style={{ width: '100%', height: '100%', touchAction: 'none' }}
         >
+            <KickFrame />
             <color attach="background" args={[theme.bgColor]} />
 
             <ambientLight intensity={0.95} />
             <directionalLight position={[4, 10, 8]} intensity={0.9} />
 
             <GlobalDragController
-                draggingId={draggingId}
-                dragOffsetRef={dragOffsetRef}
-                onCardMove={onCardMove}
-                onEndDrag={handleEndDrag}
+                gestureCardId={gestureCardId}
+                pressRef={pressRef}
+                activePointerIdRef={activePointerIdRef}
+                dragLiveRef={dragLiveRef}
+                onDragMove={onCardMove}
+                onDragArmed={(id) => {
+                    setDraggingId(id);
+                    document.body.style.cursor = 'grabbing';
+                }}
+                onEndGesture={handleEndGesture}
             />
 
             {/* Підлога кімнати */}
@@ -250,41 +437,56 @@ export function GameCanvas({
                 <meshStandardMaterial color={theme.trimColor} roughness={0.7} />
             </mesh>
 
-            <ContactShadows position={[0, -0.01, 0]} opacity={0.28} scale={22} blur={2} far={3} />
+            <ContactShadows
+                position={[0, -0.01, 0]}
+                opacity={heavyScene ? 0.18 : 0.28}
+                scale={22}
+                blur={heavyScene ? 1.2 : 2}
+                far={3}
+                frames={1}
+                resolution={heavyScene ? 256 : 512}
+            />
 
-            {/* Столи / поштові скриньки */}
-            {zones.map((zone, idx) => (
-                <ZoneComponent
-                    key={zone.id}
-                    zone={zone}
-                    position={getZonePosition(idx, zones.length)}
-                    width={zoneWidth}
-                    isPreview={isPreview}
-                />
-            ))}
+            <Suspense fallback={null}>
+                {zones.map((zone, idx) => (
+                    <ZoneComponent
+                        key={zone.id}
+                        zone={zone}
+                        position={getZonePosition(idx, zones.length)}
+                        width={zoneWidth}
+                        isPreview={isPreview}
+                    />
+                ))}
 
-            {/* Інтерактивні картки */}
-            {cards.map((card, idx) => (
-                <DraggableWrapper
-                    key={card.id}
-                    card={card}
-                    index={idx}
-                    theme={theme}
-                    isDragging={draggingId === card.id}
-                    anyDragging={draggingId !== null}
-                    onStartDrag={(e, wx, wz) => {
-                        // Рахуємо зміщення на тій самій площині y = 1.35, по якій іде перетягування
-                        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.35);
-                        const hit = new THREE.Vector3();
-                        e.ray.intersectPlane(plane, hit);
+                {cards.map((card, idx) => (
+                    <DraggableWrapper
+                        key={card.id}
+                        card={card}
+                        index={idx}
+                        theme={theme}
+                        isDragging={draggingId === card.id}
+                        anyGesture={gestureCardId !== null}
+                        dragLiveRef={dragLiveRef}
+                        onPressStart={(e, wx, wz) => {
+                            e.ray.intersectPlane(dragPlaneScratch.current, dragHitScratch.current);
 
-                        setDraggingId(card.id);
-                        dragOffsetRef.current = { dx: hit.x - wx, dz: hit.z - wz };
-                        document.body.style.cursor = 'grabbing';
-                    }}
-                    onToggleOpen={onCardToggleOpen}
-                />
-            ))}
+                            pressRef.current = {
+                                cardId: card.id,
+                                pointerId: e.pointerId,
+                                startClientX: e.clientX,
+                                startClientY: e.clientY,
+                                dx: dragHitScratch.current.x - wx,
+                                dz: dragHitScratch.current.z - wz,
+                                moved: false,
+                                clickable: theme.clickableCards,
+                            };
+                            activePointerIdRef.current = e.pointerId;
+                            setGestureCardId(card.id);
+                        }}
+                        onToggleOpen={onCardToggleOpen}
+                    />
+                ))}
+            </Suspense>
         </Canvas>
     );
 }

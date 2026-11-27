@@ -1,9 +1,16 @@
-import { useState } from 'react';
-import { CreatorView } from './components/CreatorView';
-import { BoardView } from './components/BoardView';
-import { CatalogView } from './components/CatalogView';
+import { lazy, Suspense, useState } from 'react';
 import { supabase } from './supabase';
 import type { ThemeId } from './types';
+
+const BoardView = lazy(() =>
+    import('./components/BoardView').then((m) => ({ default: m.BoardView }))
+);
+const CatalogView = lazy(() =>
+    import('./components/CatalogView').then((m) => ({ default: m.CatalogView }))
+);
+const CreatorView = lazy(() =>
+    import('./components/CreatorView').then((m) => ({ default: m.CreatorView }))
+);
 
 const STORAGE_KEY = 'miro3d_unlocked_themes';
 
@@ -17,23 +24,28 @@ function getInitialUnlocked(): ThemeId[] {
     return [];
 }
 
+function LoadingFallback() {
+    return (
+        <div
+            style={{
+                height: '100vh',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontFamily: 'system-ui, sans-serif',
+                color: '#64748b',
+                fontSize: 15,
+            }}
+        >
+            Завантаження...
+        </div>
+    );
+}
+
 export default function App() {
     const roomId = new URLSearchParams(window.location.search).get('room');
     const [unlockedThemes, setUnlockedThemes] = useState<ThemeId[]>(getInitialUnlocked);
     const [selectedTheme, setSelectedTheme] = useState<ThemeId | null>(null);
-
-    if (roomId) {
-        return <BoardView roomId={roomId} />;
-    }
-
-    if (selectedTheme) {
-        return (
-            <CreatorView
-                themeId={selectedTheme}
-                onBack={() => setSelectedTheme(null)}
-            />
-        );
-    }
 
     const handleUnlockWithCode = async (themeId: ThemeId, code: string): Promise<boolean> => {
         const { data, error } = await supabase
@@ -55,10 +67,21 @@ export default function App() {
     };
 
     return (
-        <CatalogView
-            unlockedThemes={unlockedThemes}
-            onSelectTheme={(id) => setSelectedTheme(id)}
-            onUnlockWithCode={handleUnlockWithCode}
-        />
+        <Suspense fallback={<LoadingFallback />}>
+            {roomId ? (
+                <BoardView roomId={roomId} />
+            ) : selectedTheme ? (
+                <CreatorView
+                    themeId={selectedTheme}
+                    onBack={() => setSelectedTheme(null)}
+                />
+            ) : (
+                <CatalogView
+                    unlockedThemes={unlockedThemes}
+                    onSelectTheme={(id) => setSelectedTheme(id)}
+                    onUnlockWithCode={handleUnlockWithCode}
+                />
+            )}
+        </Suspense>
     );
 }

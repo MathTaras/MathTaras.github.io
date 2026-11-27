@@ -7,16 +7,21 @@ import { GameCanvas } from './GameCanvas';
 import { EditModal } from './EditModal';
 
 export function BoardView({ roomId }: { roomId: string }) {
-    const [themeId, setThemeId] = useState<ThemeId>('envelopes');
+    const [themeId, setThemeId] = useState<ThemeId | null>(null);
     const [zones, setZones] = useState<Zone[]>([]);
     const [cards, setCards] = useState<Card[]>([]);
     const [isEditing, setIsEditing] = useState(false);
 
     const channelRef = useRef<RealtimeChannel | null>(null);
     const lastBroadcastRef = useRef<number>(0);
+    const lastReactMoveRef = useRef<number>(0);
     const cardsRef = useRef<Card[]>([]);
     const isDraggingRef = useRef<boolean>(false);
-    cardsRef.current = cards;
+
+    // Не затирати cardsRef під час drag застарілим React state (throttle)
+    if (!isDraggingRef.current) {
+        cardsRef.current = cards;
+    }
 
     useEffect(() => {
         supabase
@@ -45,6 +50,8 @@ export function BoardView({ roomId }: { roomId: string }) {
                 }
             )
             .on('broadcast', { event: 'card_move' }, ({ payload }) => {
+                // Чужий broadcast під час локального drag — дьоргання
+                if (isDraggingRef.current) return;
                 setCards((prev) =>
                     prev.map((c) => (c.id === payload.id ? { ...c, x: payload.x, y: payload.y } : c))
                 );
@@ -60,9 +67,17 @@ export function BoardView({ roomId }: { roomId: string }) {
 
     const handleCardMove = (id: string, newX: number, newY: number) => {
         isDraggingRef.current = true;
-        setCards((prev) => prev.map((c) => (c.id === id ? { ...c, x: newX, y: newY } : c)));
+        // Ref завжди свіжий для drop/broadcast; React — throttled (візуал іде через dragLiveRef)
+        cardsRef.current = cardsRef.current.map((c) =>
+            c.id === id ? { ...c, x: newX, y: newY } : c
+        );
 
         const now = Date.now();
+        if (now - lastReactMoveRef.current > 80) {
+            lastReactMoveRef.current = now;
+            setCards(cardsRef.current);
+        }
+
         if (now - lastBroadcastRef.current > 40) {
             lastBroadcastRef.current = now;
             channelRef.current?.send({
@@ -74,15 +89,21 @@ export function BoardView({ roomId }: { roomId: string }) {
     };
 
     const handleCardDrop = async () => {
+        // Фінальна позиція з ref (могла не встигнути в throttled setState)
+        const snapshot = cardsRef.current;
         isDraggingRef.current = false;
+        setCards(snapshot);
         await supabase
             .from('rooms')
-            .update({ cards: cardsRef.current, updated_at: new Date().toISOString() })
+            .update({ cards: snapshot, updated_at: new Date().toISOString() })
             .eq('id', roomId);
     };
 
     const handleCardToggleOpen = async (id: string) => {
-        const updated = cards.map((c) => (c.id === id ? { ...c, isOpen: !c.isOpen } : c));
+        const updated = cardsRef.current.map((c) =>
+            c.id === id ? { ...c, isOpen: !c.isOpen } : c
+        );
+        cardsRef.current = updated;
         setCards(updated);
         await supabase
             .from('rooms')
@@ -118,6 +139,25 @@ export function BoardView({ roomId }: { roomId: string }) {
             })
             .eq('id', roomId);
     };
+
+    if (!themeId) {
+        return (
+            <div
+                style={{
+                    width: '100vw',
+                    height: '100vh',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontFamily: 'system-ui, sans-serif',
+                    color: '#64748b',
+                    fontSize: 15,
+                }}
+            >
+                Завантаження сцени...
+            </div>
+        );
+    }
 
     const activeTheme = resolveTheme(themeId);
 

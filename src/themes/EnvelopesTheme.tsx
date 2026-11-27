@@ -1,8 +1,12 @@
-import { useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { Html, RoundedBox } from '@react-three/drei';
 import * as THREE from 'three';
 import type { CardVisualProps, ZoneVisualProps } from '../types';
+
+const SETTLE_EPS = 0.004;
+/** Час тримати Html після isOpen=false, щоб lerp закриття дограв (B9). */
+const PAPER_UNMOUNT_MS = 480;
 
 export function EnvelopeZone({ zone, position, width }: ZoneVisualProps) {
     return (
@@ -66,12 +70,61 @@ export function EnvelopeZone({ zone, position, width }: ZoneVisualProps) {
     );
 }
 
+/** Бейдж закритого конверта як texture (без DOM Html × N) — B3. */
+function useClosedBadgeTexture(index: number) {
+    const texture = useMemo(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+
+        ctx.clearRect(0, 0, 256, 64);
+        ctx.fillStyle = 'rgba(255,255,255,0.95)';
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 6;
+        const r = 28;
+        ctx.beginPath();
+        ctx.moveTo(r, 4);
+        ctx.arcTo(252, 4, 252, 60, r);
+        ctx.arcTo(252, 60, 4, 60, r);
+        ctx.arcTo(4, 60, 4, 4, r);
+        ctx.arcTo(4, 4, 252, 4, r);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#92400e';
+        ctx.font = 'bold 28px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`#${index + 1} · Натисни`, 128, 34);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.needsUpdate = true;
+        return tex;
+    }, [index]);
+
+    useEffect(() => {
+        return () => {
+            texture?.dispose();
+        };
+    }, [texture]);
+
+    return texture;
+}
+
 export function EnvelopeCard({ card, index, isDragging }: CardVisualProps) {
     const isOpen = Boolean(card.isOpen);
     const envelopeRef = useRef<THREE.Group>(null);
     const flapRef = useRef<THREE.Group>(null);
     const paperRef = useRef<THREE.Group>(null);
     const progressRef = useRef<number>(isOpen ? 1 : 0);
+    const invalidate = useThree((s) => s.invalidate);
+    const badgeTexture = useClosedBadgeTexture(index);
+    // Html лишається під час анімації закриття, щоб не обривати lerp і не reload img (B9)
+    const [showPaperHtml, setShowPaperHtml] = useState(isOpen);
 
     const flapGeometry = useMemo(() => {
         const shape = new THREE.Shape();
@@ -85,14 +138,31 @@ export function EnvelopeCard({ card, index, isDragging }: CardVisualProps) {
         return geom;
     }, []);
 
-    useFrame((_, delta) => {
+    useEffect(() => {
+        return () => {
+            flapGeometry.dispose();
+        };
+    }, [flapGeometry]);
+
+    useEffect(() => {
+        if (isOpen) {
+            setShowPaperHtml(true);
+            return;
+        }
+        const t = window.setTimeout(() => setShowPaperHtml(false), PAPER_UNMOUNT_MS);
+        return () => window.clearTimeout(t);
+    }, [isOpen]);
+
+    useEffect(() => {
+        invalidate();
+    }, [isOpen, isDragging, showPaperHtml, invalidate]);
+
+    useFrame((state, delta) => {
         const target = isOpen ? 1 : 0;
-        progressRef.current = THREE.MathUtils.lerp(
-            progressRef.current,
-            target,
-            Math.min(1, delta * 9)
-        );
+        const prev = progressRef.current;
+        progressRef.current = THREE.MathUtils.lerp(prev, target, Math.min(1, delta * 9));
         const p = progressRef.current;
+        const animating = Math.abs(p - target) > SETTLE_EPS;
 
         if (flapRef.current) {
             flapRef.current.rotation.x = p * Math.PI * 0.88;
@@ -103,15 +173,27 @@ export function EnvelopeCard({ card, index, isDragging }: CardVisualProps) {
             paperRef.current.position.z = -0.15 + p * 0.1;
             const scale = 0.3 + p * 0.7;
             paperRef.current.scale.set(scale, scale, scale);
+            paperRef.current.visible = p > 0.02;
         }
 
+        let rotAnimating = false;
         if (envelopeRef.current) {
             const targetRotY = isDragging ? 0.05 : 0;
-            envelopeRef.current.rotation.y = THREE.MathUtils.lerp(
-                envelopeRef.current.rotation.y,
-                targetRotY,
-                Math.min(1, delta * 10)
-            );
+            const cur = envelopeRef.current.rotation.y;
+            if (Math.abs(cur - targetRotY) > SETTLE_EPS || isDragging) {
+                envelopeRef.current.rotation.y = THREE.MathUtils.lerp(
+                    cur,
+                    targetRotY,
+                    Math.min(1, delta * 10)
+                );
+                rotAnimating = Math.abs(envelopeRef.current.rotation.y - targetRotY) > SETTLE_EPS;
+            } else {
+                envelopeRef.current.rotation.y = targetRotY;
+            }
+        }
+
+        if (animating || rotAnimating || isDragging) {
+            state.invalidate();
         }
     });
 
@@ -140,37 +222,16 @@ export function EnvelopeCard({ card, index, isDragging }: CardVisualProps) {
                 </mesh>
             </group>
 
-            {/* Бейдж закритого конверта (рендериться ТІЛЬКИ коли конверт закритий) */}
-            {!isOpen && (
-                <Html
-                    zIndexRange={[40, 10]}
-                    position={[0, 0.25, 0.35]}
-                    center
-                    sprite
-                    transform
-                    scale={0.36}
-                    style={{ pointerEvents: 'none', userSelect: 'none' }}
-                >
-                    <div
-                        style={{
-                            background: 'rgba(255, 255, 255, 0.95)',
-                            border: '2px solid #d97706',
-                            borderRadius: 999,
-                            padding: '3px 14px',
-                            fontSize: 16,
-                            fontWeight: 800,
-                            color: '#92400e',
-                            whiteSpace: 'nowrap',
-                            boxShadow: '0 2px 6px rgba(0,0,0,0.12)',
-                        }}
-                    >
-                        #{index + 1} · Натисни
-                    </div>
-                </Html>
+            {/* Бейдж закритого конверта — CanvasTexture замість Html (B3) */}
+            {!isOpen && badgeTexture && (
+                <mesh position={[0, 0.28, 0.35]} rotation={[-0.35, 0, 0]}>
+                    <planeGeometry args={[1.35, 0.34]} />
+                    <meshBasicMaterial map={badgeTexture} transparent depthWrite={false} />
+                </mesh>
             )}
 
-            {/* Аркуш із завданням (рендериться ТІЛЬКИ коли конверт відкритий) */}
-            {isOpen && (
+            {/* Аркуш із завданням — Html (чіткий текст); unmount з затримкою (B9) */}
+            {showPaperHtml && (
                 <group ref={paperRef} position={[0, 0.1, -0.15]}>
                     <Html
                         zIndexRange={[40, 10]}

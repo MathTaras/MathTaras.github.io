@@ -1,8 +1,10 @@
-import { useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useEffect, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { Html, RoundedBox } from '@react-three/drei';
 import * as THREE from 'three';
 import type { CardVisualProps, ZoneVisualProps } from '../types';
+
+const SETTLE_EPS = 0.004;
 
 export function BurgerTableZone({ zone, position, width, isPreview }: ZoneVisualProps) {
     const radius = Math.min(1.65, width * 0.42);
@@ -90,35 +92,42 @@ export function BurgerTableZone({ zone, position, width, isPreview }: ZoneVisual
 
 export function BurgerCard({ card, isDragging }: CardVisualProps) {
     const burgerRef = useRef<THREE.Group>(null);
+    const invalidate = useThree((s) => s.invalidate);
 
-    useFrame((_, delta) => {
+    useEffect(() => {
+        invalidate();
+    }, [isDragging, invalidate]);
+
+    useFrame((state, delta) => {
         if (!burgerRef.current) return;
         // Легке похитування бургера при захопленні
         const targetRotZ = isDragging ? 0.1 : 0;
-        burgerRef.current.rotation.z = THREE.MathUtils.lerp(
-            burgerRef.current.rotation.z,
-            targetRotZ,
-            Math.min(1, delta * 10)
-        );
+        const cur = burgerRef.current.rotation.z;
+        if (!isDragging && Math.abs(cur - targetRotZ) < SETTLE_EPS) {
+            burgerRef.current.rotation.z = targetRotZ;
+            return;
+        }
+        burgerRef.current.rotation.z = THREE.MathUtils.lerp(cur, targetRotZ, Math.min(1, delta * 10));
+        state.invalidate();
     });
 
     return (
         <group ref={burgerRef}>
             {/* Біла тарілка */}
             <mesh position={[0, 0.03, 0]}>
-                <cylinderGeometry args={[0.92, 0.78, 0.06, 24]} />
+                <cylinderGeometry args={[0.92, 0.78, 0.06, 16]} />
                 <meshStandardMaterial color="#ffffff" roughness={0.3} />
             </mesh>
 
             {/* Нижня булочка */}
             <mesh position={[0, 0.12, 0]}>
-                <cylinderGeometry args={[0.68, 0.65, 0.13, 24]} />
+                <cylinderGeometry args={[0.68, 0.65, 0.13, 16]} />
                 <meshStandardMaterial color="#d97706" roughness={0.65} />
             </mesh>
 
             {/* Котлета */}
             <mesh position={[0, 0.23, 0]}>
-                <cylinderGeometry args={[0.72, 0.72, 0.12, 24]} />
+                <cylinderGeometry args={[0.72, 0.72, 0.12, 16]} />
                 <meshStandardMaterial color="#451a03" roughness={0.8} />
             </mesh>
 
@@ -130,23 +139,23 @@ export function BurgerCard({ card, isDragging }: CardVisualProps) {
 
             {/* Лист салату */}
             <mesh position={[0, 0.34, 0]}>
-                <cylinderGeometry args={[0.76, 0.74, 0.05, 16]} />
+                <cylinderGeometry args={[0.76, 0.74, 0.05, 12]} />
                 <meshStandardMaterial color="#22c55e" roughness={0.6} />
             </mesh>
 
             {/* Верхня купольна булочка */}
             <mesh position={[0, 0.37, 0]} scale={[1, 0.62, 1]}>
-                <sphereGeometry args={[0.68, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2]} />
+                <sphereGeometry args={[0.68, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2]} />
                 <meshStandardMaterial color="#ea580c" roughness={0.55} />
             </mesh>
 
             {/* Шпажка прапорця */}
             <mesh position={[0, 0.85, 0]}>
-                <cylinderGeometry args={[0.025, 0.025, 0.6, 8]} />
+                <cylinderGeometry args={[0.025, 0.025, 0.6, 6]} />
                 <meshStandardMaterial color="#fde68a" />
             </mesh>
 
-            {/* Прапорець із завданням (текст або фото) */}
+            {/* Прапорець із завданням — Html (чіткий текст, як раніше) */}
             <Html
                 zIndexRange={[40, 10]}
                 position={[0, 1.22, 0]}

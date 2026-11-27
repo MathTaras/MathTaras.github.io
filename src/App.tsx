@@ -48,17 +48,30 @@ export default function App() {
     const [selectedTheme, setSelectedTheme] = useState<ThemeId | null>(null);
 
     const handleUnlockWithCode = async (themeId: ThemeId, code: string): Promise<boolean> => {
-        const { data, error } = await supabase
-            .from('access_codes')
-            .select('id')
-            .eq('code', code)
-            .eq('theme_id', themeId)
-            .eq('is_active', true)
-            .maybeSingle();
+        const trimmed = code.trim();
+        let ok = false;
 
-        if (error || !data) {
-            return false;
+        // Спочатку RPC (після міграції 001_security.sql — коди не читаються bulk)
+        const { data: rpcOk, error: rpcError } = await supabase.rpc('verify_access_code', {
+            p_code: trimmed,
+            p_theme_id: themeId,
+        });
+
+        if (!rpcError && typeof rpcOk === 'boolean') {
+            ok = rpcOk;
+        } else {
+            // Fallback до застосування міграції
+            const { data, error } = await supabase
+                .from('access_codes')
+                .select('id')
+                .eq('code', trimmed)
+                .eq('theme_id', themeId)
+                .eq('is_active', true)
+                .maybeSingle();
+            ok = !error && Boolean(data);
         }
+
+        if (!ok) return false;
 
         const next = Array.from(new Set([...unlockedThemes, themeId]));
         setUnlockedThemes(next);

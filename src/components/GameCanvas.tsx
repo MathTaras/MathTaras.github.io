@@ -4,23 +4,12 @@ import { ContactShadows } from '@react-three/drei';
 import * as THREE from 'three';
 import type { Card, Zone } from '../types';
 import { type ThemeConfig } from '../themes';
+import { to2D, to3D, WORLD_CLAMP } from '../boardCoords';
 
 /** Нижче порогу — клік (toggle); вище — drag + persist drop. */
 const DRAG_THRESHOLD_PX = 6;
 /** Відстань у world-units, нижче якої lerp вважається завершеним (B3 idle skip). */
 const SETTLE_EPS = 0.004;
-
-function to3D(x: number, y: number): [number, number] {
-    const wx = ((x - 450) / 450) * 6.8;
-    const wz = ((y - 280) / 280) * 3.8;
-    return [wx, wz];
-}
-
-function to2D(wx: number, wz: number): { x: number; y: number } {
-    const x = Math.round((wx / 6.8) * 450 + 450);
-    const y = Math.round((wz / 3.8) * 280 + 280);
-    return { x, y };
-}
 
 type PressState = {
     cardId: string;
@@ -241,13 +230,13 @@ function GlobalDragController({
             if (raycaster.current.ray.intersectPlane(dragPlane.current, intersectPoint.current)) {
                 const targetX = THREE.MathUtils.clamp(
                     intersectPoint.current.x - press.dx,
-                    -7.2,
-                    7.2
+                    WORLD_CLAMP.minX,
+                    WORLD_CLAMP.maxX
                 );
                 const targetZ = THREE.MathUtils.clamp(
                     intersectPoint.current.z - press.dz,
-                    -3.5,
-                    3.6
+                    WORLD_CLAMP.minZ,
+                    WORLD_CLAMP.maxZ
                 );
                 // Візуал одразу з world-coords; React/broadcast — через to2D
                 dragLiveRef.current = { id: press.cardId, wx: targetX, wz: targetZ };

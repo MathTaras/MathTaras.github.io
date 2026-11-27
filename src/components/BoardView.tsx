@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import type { Card, ThemeId, Zone } from '../types';
+import { clampCardXY } from '../boardCoords';
+import { canEditRoom } from '../editorAccess';
 import { supabase } from '../supabase';
 import { resolveTheme } from '../themes';
 import { GameCanvas } from './GameCanvas';
@@ -11,6 +13,8 @@ export function BoardView({ roomId }: { roomId: string }) {
     const [zones, setZones] = useState<Zone[]>([]);
     const [cards, setCards] = useState<Card[]>([]);
     const [isEditing, setIsEditing] = useState(false);
+    const [loadState, setLoadState] = useState<'loading' | 'ready' | 'not_found' | 'error'>('loading');
+    const [isEditor, setIsEditor] = useState(() => canEditRoom(roomId));
 
     const channelRef = useRef<RealtimeChannel | null>(null);
     const lastBroadcastRef = useRef<number>(0);
@@ -24,17 +28,27 @@ export function BoardView({ roomId }: { roomId: string }) {
     }
 
     useEffect(() => {
+        setIsEditor(canEditRoom(roomId));
+        setLoadState('loading');
+
         supabase
             .from('rooms')
             .select('theme, zones, cards')
             .eq('id', roomId)
-            .single()
-            .then(({ data }) => {
-                if (data) {
-                    if (data.theme) setThemeId(data.theme as ThemeId);
-                    setZones(data.zones || []);
-                    setCards(data.cards || []);
+            .maybeSingle()
+            .then(({ data, error }) => {
+                if (error) {
+                    setLoadState('error');
+                    return;
                 }
+                if (!data) {
+                    setLoadState('not_found');
+                    return;
+                }
+                if (data.theme) setThemeId(data.theme as ThemeId);
+                setZones(data.zones || []);
+                setCards(data.cards || []);
+                setLoadState('ready');
             });
 
         const channel = supabase
@@ -112,12 +126,18 @@ export function BoardView({ roomId }: { roomId: string }) {
     };
 
     const handleReset = async () => {
-        const resetCards = cards.map((c) => ({
-            ...c,
-            x: c.initialX,
-            y: c.initialY,
-            isOpen: false,
-        }));
+        // Clamp initialXY: старі кімнати могли мати layout поза межами (B4)
+        const resetCards = cards.map((c) => {
+            const pos = clampCardXY(c.initialX, c.initialY);
+            return {
+                ...c,
+                x: pos.x,
+                y: pos.y,
+                initialX: pos.x,
+                initialY: pos.y,
+                isOpen: false,
+            };
+        });
         setCards(resetCards);
         await supabase
             .from('rooms')
@@ -140,7 +160,7 @@ export function BoardView({ roomId }: { roomId: string }) {
             .eq('id', roomId);
     };
 
-    if (!themeId) {
+    if (loadState === 'loading' || (loadState === 'ready' && !themeId)) {
         return (
             <div
                 style={{
@@ -159,7 +179,34 @@ export function BoardView({ roomId }: { roomId: string }) {
         );
     }
 
-    const activeTheme = resolveTheme(themeId);
+    if (loadState === 'not_found' || loadState === 'error') {
+        return (
+            <div
+                style={{
+                    width: '100vw',
+                    height: '100vh',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    fontFamily: 'system-ui, sans-serif',
+                    color: '#334155',
+                    padding: 24,
+                    textAlign: 'center',
+                }}
+            >
+                <div style={{ fontSize: 18, fontWeight: 700 }}>
+                    {loadState === 'not_found' ? 'Кімнату не знайдено' : 'Не вдалося завантажити кімнату'}
+                </div>
+                <div style={{ fontSize: 14, color: '#64748b', maxWidth: 360 }}>
+                    Перевірте посилання (`?room=…`) або створіть нову гру в каталозі.
+                </div>
+            </div>
+        );
+    }
+
+    const activeTheme = resolveTheme(themeId!);
 
     return (
         <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
@@ -190,36 +237,38 @@ export function BoardView({ roomId }: { roomId: string }) {
                 >
                     Кімната: <b>{roomId}</b>
                 </span>
-                <div style={{ display: 'flex', gap: 8, pointerEvents: 'auto' }}>
-                    <button
-                        onClick={() => setIsEditing(true)}
-                        style={{
-                            padding: '6px 12px',
-                            borderRadius: 8,
-                            border: '1px solid #cbd5e1',
-                            background: '#fff',
-                            fontSize: 13,
-                            fontWeight: 600,
-                            color: '#334155',
-                        }}
-                    >
-                        ✎ Редагувати
-                    </button>
-                    <button
-                        onClick={handleReset}
-                        style={{
-                            padding: '6px 12px',
-                            borderRadius: 8,
-                            border: '1px solid #cbd5e1',
-                            background: '#fff',
-                            fontSize: 13,
-                            fontWeight: 600,
-                            color: '#334155',
-                        }}
-                    >
-                        ↺ Скинути позиції
-                    </button>
-                </div>
+                {isEditor && (
+                    <div style={{ display: 'flex', gap: 8, pointerEvents: 'auto' }}>
+                        <button
+                            onClick={() => setIsEditing(true)}
+                            style={{
+                                padding: '6px 12px',
+                                borderRadius: 8,
+                                border: '1px solid #cbd5e1',
+                                background: '#fff',
+                                fontSize: 13,
+                                fontWeight: 600,
+                                color: '#334155',
+                            }}
+                        >
+                            ✎ Редагувати
+                        </button>
+                        <button
+                            onClick={handleReset}
+                            style={{
+                                padding: '6px 12px',
+                                borderRadius: 8,
+                                border: '1px solid #cbd5e1',
+                                background: '#fff',
+                                fontSize: 13,
+                                fontWeight: 600,
+                                color: '#334155',
+                            }}
+                        >
+                            ↺ Скинути позиції
+                        </button>
+                    </div>
+                )}
             </div>
 
             {/* Універсальний 3D-рушій із підключеною темою */}
@@ -233,7 +282,7 @@ export function BoardView({ roomId }: { roomId: string }) {
             />
 
             {/* Модалка редагування */}
-            {isEditing && (
+            {isEditor && isEditing && (
                 <EditModal
                     zones={zones}
                     cards={cards}

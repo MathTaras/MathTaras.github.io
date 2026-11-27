@@ -1,6 +1,14 @@
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { DraftCard, Zone } from '../types';
-import { generateRoomId, layoutCards, supabase, uploadCardImage } from '../supabase';
+import { layoutCards } from '../boardCoords';
+import { copyTextToClipboard, imageFileFromClipboardEvent } from '../clipboard';
+import {
+    buildEditorUrl,
+    buildPlayUrl,
+    createEditorSecret,
+} from '../editorAccess';
+import { MAX_CARDS } from '../limits';
+import { generateRoomId, supabase, uploadCardImage } from '../supabase';
 import { resolveTheme } from '../themes';
 import { GameCanvas } from './GameCanvas';
 import type { Card, ThemeId } from '../types';
@@ -24,7 +32,13 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
     const [bulkText, setBulkText] = useState<string>('2 + 2 = 4\n5 × 5 = 30\n10 : 2 = 5');
     const [loading, setLoading] = useState(false);
     const [createdUrl, setCreatedUrl] = useState<string | null>(null);
-    const [copied, setCopied] = useState(false);
+    const [editorUrl, setEditorUrl] = useState<string | null>(null);
+    const [copied, setCopied] = useState<'play' | 'editor' | null>(null);
+    const [copyError, setCopyError] = useState<string | null>(null);
+    /** Остання сфокусована картка — ціль для Ctrl+V навіть поза input (B7). */
+    const pasteTargetIdRef = useRef<string | null>(null);
+    const draftCardsRef = useRef(draftCards);
+    draftCardsRef.current = draftCards;
 
     const addZone = () => {
         if (zoneLabels.length < 4) {
@@ -45,6 +59,10 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
     };
 
     const addDraftCard = () => {
+        if (draftCards.length >= MAX_CARDS) {
+            alert(`Максимум ${MAX_CARDS} карток.`);
+            return;
+        }
         setDraftCards([...draftCards, { id: `d-${Date.now()}`, text: '' }]);
     };
 
@@ -65,22 +83,35 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
             prev.map((c) => (c.id === id ? { ...c, imageUrl: url || c.imageUrl, uploading: false } : c))
         );
     };
-
-    const handlePasteInCard = async (e: React.ClipboardEvent, id: string) => {
-        const items = e.clipboardData.items;
-        for (const item of Array.from(items)) {
-            if (item.type.startsWith('image/')) {
-                e.preventDefault();
-                const file = item.getAsFile();
-                if (file) await handleImageAttach(id, file);
-                break;
-            }
-        }
-    };
+    const handleImageAttachRef = useRef(handleImageAttach);
+    handleImageAttachRef.current = handleImageAttach;
 
     const removeCardImage = (id: string) => {
         setDraftCards((prev) => prev.map((c) => (c.id === id ? { ...c, imageUrl: undefined } : c)));
     };
+
+    // Ctrl+V зі скріншотом працює на рівні вікна в режимі карток (не лише focused input)
+    useEffect(() => {
+        if (inputMode !== 'cards' || createdUrl) return;
+
+        const onPaste = (e: ClipboardEvent) => {
+            const file = imageFileFromClipboardEvent(e);
+            if (!file) return;
+
+            const cards = draftCardsRef.current;
+            const targetId =
+                pasteTargetIdRef.current && cards.some((c) => c.id === pasteTargetIdRef.current)
+                    ? pasteTargetIdRef.current
+                    : cards.find((c) => !c.imageUrl)?.id ?? cards[cards.length - 1]?.id;
+
+            if (!targetId) return;
+            e.preventDefault();
+            void handleImageAttachRef.current(targetId, file);
+        };
+
+        window.addEventListener('paste', onPaste);
+        return () => window.removeEventListener('paste', onPaste);
+    }, [inputMode, createdUrl]);
 
     const handleCreate = async () => {
         let validDrafts: DraftCard[] = [];
@@ -100,8 +131,14 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
             return;
         }
 
+        if (validDrafts.length > MAX_CARDS) {
+            alert(`Максимум ${MAX_CARDS} карток. Зараз: ${validDrafts.length}.`);
+            return;
+        }
+
         setLoading(true);
         const newRoomId = generateRoomId();
+        const editorSecret = createEditorSecret(newRoomId);
 
         const zones: Zone[] = zoneLabels.map((label, idx) => ({
             id: `z-${idx + 1}`,
@@ -110,29 +147,52 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
 
         const cards = layoutCards(validDrafts);
 
+        // editor_token — після міграції 001_security.sql; без колонки insert все одно пройде, якщо не надсилати поле
         const { error } = await supabase.from('rooms').insert({
             id: newRoomId,
             theme: activeTheme.id,
             zones,
             cards,
+            editor_token: editorSecret,
         });
+
+        // Якщо колонки ще немає — повтор без token (перехідний період)
+        const insertError =
+            error && /editor_token|schema cache|column/i.test(error.message)
+                ? (
+                      await supabase.from('rooms').insert({
+                          id: newRoomId,
+                          theme: activeTheme.id,
+                          zones,
+                          cards,
+                      })
+                  ).error
+                : error;
 
         setLoading(false);
 
-        if (error) {
-            alert('Помилка створення кімнати: ' + error.message);
+        if (insertError) {
+            alert('Помилка створення кімнати: ' + insertError.message);
             return;
         }
 
-        const baseUrl = window.location.origin + window.location.pathname;
-        setCreatedUrl(`${baseUrl}?room=${newRoomId}`);
+        setCopyError(null);
+        setCopied(null);
+        setCreatedUrl(buildPlayUrl(newRoomId));
+        setEditorUrl(buildEditorUrl(newRoomId, editorSecret));
     };
 
-    const handleCopy = () => {
-        if (!createdUrl) return;
-        navigator.clipboard.writeText(createdUrl);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+    const handleCopy = async (which: 'play' | 'editor') => {
+        const url = which === 'play' ? createdUrl : editorUrl;
+        if (!url) return;
+        setCopyError(null);
+        const ok = await copyTextToClipboard(url);
+        if (ok) {
+            setCopied(which);
+            setTimeout(() => setCopied(null), 2000);
+        } else {
+            setCopyError('Не вдалося скопіювати. Виділіть посилання вручну (Ctrl+C).');
+        }
     };
 
     const [debouncedZones, setDebouncedZones] = useState<Zone[]>(() =>
@@ -163,22 +223,7 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                             .filter(Boolean)
                             .map((text, i) => ({ id: `preview-b-${i}`, text }));
 
-                setDebouncedCards(
-                    drafts.map((d, idx) => {
-                        const x = 150 + (idx % 4) * 180;
-                        const y = 120 + Math.floor(idx / 4) * 90;
-                        return {
-                            id: d.id,
-                            text: d.text,
-                            imageUrl: d.imageUrl,
-                            x,
-                            y,
-                            initialX: x,
-                            initialY: y,
-                            isOpen: false,
-                        };
-                    })
-                );
+                setDebouncedCards(layoutCards(drafts));
             });
         }, 300);
 
@@ -356,7 +401,9 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                                             type="text"
                                             value={card.text}
                                             onChange={(e) => updateDraftText(card.id, e.target.value)}
-                                            onPaste={(e) => handlePasteInCard(e, card.id)}
+                                            onFocus={() => {
+                                                pasteTargetIdRef.current = card.id;
+                                            }}
                                             placeholder="Текст або Ctrl+V для вставки скріншота..."
                                             style={{
                                                 flex: 1,
@@ -381,7 +428,7 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                                             📷
                                             <input
                                                 type="file"
-                                                accept="image/*"
+                                                accept="image/jpeg,image/png,image/webp,image/gif"
                                                 hidden
                                                 onChange={(e) => {
                                                     const file = e.target.files?.[0];
@@ -455,21 +502,27 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                                 </div>
                             ))}
 
-                            <button
-                                type="button"
-                                onClick={addDraftCard}
-                                style={{
-                                    padding: '8px',
-                                    borderRadius: 8,
-                                    border: '1px dashed #94a3b8',
-                                    background: '#fff',
-                                    color: '#475569',
-                                    fontWeight: 600,
-                                    fontSize: 13,
-                                }}
-                            >
-                                + Додати ще картку
-                            </button>
+                            {draftCards.length < MAX_CARDS ? (
+                                <button
+                                    type="button"
+                                    onClick={addDraftCard}
+                                    style={{
+                                        padding: '8px',
+                                        borderRadius: 8,
+                                        border: '1px dashed #94a3b8',
+                                        background: '#fff',
+                                        color: '#475569',
+                                        fontWeight: 600,
+                                        fontSize: 13,
+                                    }}
+                                >
+                                    + Додати ще картку ({draftCards.length}/{MAX_CARDS})
+                                </button>
+                            ) : (
+                                <div style={{ fontSize: 12, color: '#64748b', textAlign: 'center' }}>
+                                    Ліміт {MAX_CARDS} карток
+                                </div>
+                            )}
                         </div>
                     ) : (
                         <textarea
@@ -529,15 +582,19 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                                 lineHeight: 1.5,
                             }}
                         >
-                            <li>Натисніть <strong>Копіювати</strong> біля посилання нижче.</li>
-                            <li>На дошці Miro натисніть <strong>Ctrl+V</strong> (або <strong>+ → Embed</strong>) і вставте посилання.</li>
-                            <li>Розтягніть вікно до потрібного розміру — стан зберігатиметься автоматично!</li>
+                            <li>Скопіюйте <strong>посилання для учнів</strong> і вставте в Miro (`Ctrl+V` або <strong>+ → Embed</strong>).</li>
+                            <li>Розтягніть Embed — стан зберігатиметься автоматично.</li>
+                            <li>Збережіть <strong>посилання редактора</strong> лише собі (кнопки «Редагувати» / «Скинути»).</li>
                         </ol>
-                        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: '#166534', marginBottom: 4 }}>
+                            Для учнів (у Miro Embed):
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
                             <input
                                 type="text"
                                 readOnly
                                 value={createdUrl}
+                                onFocus={(e) => e.target.select()}
                                 style={{
                                     flex: 1,
                                     padding: '8px 10px',
@@ -548,7 +605,7 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                                 }}
                             />
                             <button
-                                onClick={handleCopy}
+                                onClick={() => void handleCopy('play')}
                                 style={{
                                     padding: '8px 14px',
                                     borderRadius: 6,
@@ -559,15 +616,58 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                                     fontSize: 13,
                                 }}
                             >
-                                {copied ? 'Скопійовано!' : 'Копіювати'}
+                                {copied === 'play' ? 'Скопійовано!' : 'Копіювати'}
                             </button>
                         </div>
+                        {editorUrl && (
+                            <>
+                                <div style={{ fontSize: 12, fontWeight: 600, color: '#166534', marginBottom: 4 }}>
+                                    Для вас (редактор):
+                                </div>
+                                <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                                    <input
+                                        type="text"
+                                        readOnly
+                                        value={editorUrl}
+                                        onFocus={(e) => e.target.select()}
+                                        style={{
+                                            flex: 1,
+                                            padding: '8px 10px',
+                                            borderRadius: 6,
+                                            border: '1px solid #86efac',
+                                            fontSize: 13,
+                                            background: '#fff',
+                                        }}
+                                    />
+                                    <button
+                                        onClick={() => void handleCopy('editor')}
+                                        style={{
+                                            padding: '8px 14px',
+                                            borderRadius: 6,
+                                            border: 'none',
+                                            background: '#15803d',
+                                            color: '#fff',
+                                            fontWeight: 600,
+                                            fontSize: 13,
+                                        }}
+                                    >
+                                        {copied === 'editor' ? 'Скопійовано!' : 'Копіювати'}
+                                    </button>
+                                </div>
+                            </>
+                        )}
+                        {copyError && (
+                            <div style={{ fontSize: 12, color: '#b91c1c', marginBottom: 8 }}>{copyError}</div>
+                        )}
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
                             <a href={createdUrl} style={{ color: '#15803d', fontWeight: 600 }}>
                                 Відкрити гру →
                             </a>
                             <button
-                                onClick={() => setCreatedUrl(null)}
+                                onClick={() => {
+                                    setCreatedUrl(null);
+                                    setEditorUrl(null);
+                                }}
                                 style={{
                                     background: 'none',
                                     border: 'none',

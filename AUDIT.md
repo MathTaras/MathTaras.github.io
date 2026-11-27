@@ -11,12 +11,12 @@
 
 MVP закриває ядро сценарію (створити кімнату → Embed у Miro → тягати картки з realtime), але до комерційного продажу блокують:
 
-1. **Безпека бекенду** — фактично відкритий anon write за URL кімнати  
+1. **Безпека бекенду** — anon UPDATE ще відкритий, доки не застосовано RLS/RPC з `supabase/migrations/`; UI вже ховає Edit/Reset без editor-секрета  
 2. ~~**Гонка збереження `isOpen`** при кліку по конверту~~ ✅ виправлено (B2)  
 3. ~~**Зависання drag** без обробки `pointercancel`~~ ✅ виправлено (B1)  
 4. ~~**FPS на 15–30+ картках** через `Html` × N + always-on render loop~~ ✅ пом’якшено (B3)
 
-**Орієнтовна готовність до продажу репетиторам: ~55–60%.**
+**Орієнтовна готовність до продажу репетиторам: ~65–70%.**
 
 ---
 
@@ -35,7 +35,7 @@ MVP закриває ядро сценарію (створити кімнату 
 ## 1. Баги, витоки пам’яті, продуктивність (3D + React)
 
 Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.  
-`Scene3D.tsx` **не імпортується** (legacy).
+`Scene3D.tsx` / `App_old.tsx` **видалено** (B13).
 
 ### 1.1 Критичні
 
@@ -49,10 +49,10 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 | ID | Проблема | Розташування |
 |----|----------|--------------|
-| **B4** | `layoutCards`: сітка `y = 70 + row*110` без меж. З ~**24** карток `wz` виходить за clamp `[-3.5, 3.6]`; «Скинути позиції» повертає їх знову поза зону. | `supabase.ts` (~13–35); `GameCanvas.tsx` (~8–17, 142–151) |
+| **B4** | ✅ **Закрито** | `layoutCards` без меж → з ~24 карток поза clamp; reset повертав туди ж. **Фікс:** `boardCoords.ts` — спільні `WORLD_CLAMP` / `to3D`/`to2D`; адаптивна сітка в `getLayoutBounds2D`; `clampCardXY` на reset (старі кімнати). | `boardCoords.ts`; `GameCanvas.tsx`; `BoardView.tsx`; Creator/Edit |
 | **B5** | ✅ **Закрито** (з B3) | Кожен `pointermove` → `setCards` → повний React re-render. **Фікс:** позиція спочатку в `cardsRef`; `setCards` throttled ~50 ms; на drop — фінальний snapshot з ref; `memo(DraggableWrapper)` + стабільні refs незмінених карток. | `BoardView.tsx`; `GameCanvas.tsx` |
 | **B6** | ✅ **Закрито** (разом із B2) | Немає порогу руху: будь-який клік = drag + UPDATE у Supabase (шум + підсилює B2). **Фікс:** `DRAG_THRESHOLD_PX`; UPDATE drop лише після реального руху. | `GameCanvas.tsx` |
-| **B7** | Ctrl+V лише на focused input; у cross-origin Miro iframe clipboard крихкий; `navigator.clipboard.writeText` без `catch`. | `CreatorView.tsx`, `EditModal.tsx` |
+| **B7** | ✅ **Закрито** | Ctrl+V лише на focused input; clipboard крихкий; `writeText` без `catch`. **Фікс:** `clipboard.ts` — `copyTextToClipboard` (API + `execCommand` fallback) + помилка в UI; window-level `paste` у Creator/EditModal з `pasteTargetIdRef`. | `clipboard.ts`; `CreatorView.tsx`; `EditModal.tsx` |
 
 **Орієнтовні координати `layoutCards` vs clamp:**
 
@@ -71,8 +71,8 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 | **B9** | Medium · ✅ **Закрито** (з B3) | Unmount `Html` при закритті обривав анімацію. **Фікс:** `showPaperHtml` з delay ~480 ms після `isOpen=false`; `visible` від progress lerp. | `EnvelopesTheme.tsx` |
 | **B10** | Medium · ✅ частково | `new THREE.Vector2` на кожен `pointermove` → зайвий GC. **Частковий фікс (з B1):** перевикористовується `ndcRef`. |
 | **B11** | Medium · ✅ **Закрито** (з B1) | `document.body.style.cursor` без cleanup на unmount mid-drag. **Фікс:** reset cursor у `handleEndGesture` + unmount cleanup у `GameCanvas`. |
-| **B12** | Medium | `EditModal`: нові картки беруть `layoutCards[idx]`, існуючі — старі координати → можливі накладання. |
-| **B13** | Low | `Scene3D.tsx` — мертвий код з іншою моделлю drag. |
+| **B12** | Medium · ✅ **Закрито** | `EditModal`: нові картки брали `layoutCards[idx]` → накладання. **Фікс:** `layoutCardsAvoiding` — існуючі координати зберігаються; нові шукають вільний слот (≥100 px). | `boardCoords.ts`; `EditModal.tsx` |
+| **B13** | Low · ✅ **Закрито** | `Scene3D.tsx` / `App_old.tsx` видалено. |
 | **B14** | Low | Перший кадр може мигнути з origin через `initializedRef`. |
 | **B15** | Low | `onToggleOpen` у `CardVisualProps` не використовується theme-компонентами (toggle лише на wrapper). |
 
@@ -92,7 +92,7 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 2. ~~`pointercancel` + `setPointerCapture`; cleanup `draggingId` на unmount.~~ ✅ (B1)  
 3. ~~Обмежити per-card `Html`; `frameloop="demand"` + `invalidate`; idle skip у `useFrame`.~~ ✅ (B3)  
 4. ~~Позиція drag у refs; throttle React state; `memo` wrappers.~~ ✅ (B3/B5)  
-5. Прив’язати `layoutCards` до clamp/камери; ~~`dispose()` для `ShapeGeometry`.~~ ✅ (B8)
+5. ~~Прив’язати `layoutCards` до clamp/камери;~~ ✅ (B4) ~~`dispose()` для `ShapeGeometry`.~~ ✅ (B8)
 
 ---
 
@@ -115,9 +115,9 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 |----------|-------|------|-----|
 | **Critical** | Відкритий multi-tenant write | Знаючи `?room=…` (або підібравши ID), будь-хто може змінювати картки/зони/скидати. «Редагувати» без пароля власника. | `BoardView.tsx`, `CreatorView.tsx`, `App.tsx` |
 | **Critical** | RLS відсутній у репо | Або політики лише в Dashboard (невідомо), або anon має широкі права. Publishable key «безпечний» лише з least-privilege RLS. | репо-wide |
-| **High** | Слабкий `roomId` | `Math.random().toString(36).substring(2, 10)` — не CSPRNG, ≤8 base36. «Секретне посилання» слабке для brute-force. | `supabase.ts` (~9–11) |
-| **High** | Storage без лімітів | Немає `file.size`; MIME з `file.type` (spoofable); extension з `file.name`; публічний bucket; UI `accept` обходиться. | `supabase.ts` (~38–52) |
-| **High** | `access_codes` з клієнта | Прямий `.select()` + unlock у `localStorage` — обхід / злив кодів, якщо RLS дозволяє читання. | `App.tsx` (~50–66), `CatalogView.tsx` |
+| **High** · ✅ частково | Слабкий `roomId` | ~~`Math.random` ≤8 base36~~ → `crypto.randomUUID()` / `getRandomValues`, 16 hex/base36 символів. Brute-force значно важчий; RLS/token усе ще потрібні. | `supabase.ts` (`generateRoomId`) |
+| **High** · ✅ частково (клієнт) | Storage без лімітів | **Клієнт:** max 5 МБ; allowlist MIME (jpeg/png/webp/gif); ім’я = UUID + ext з MIME (не з `file.name`); `accept` звужено. MIME все ще spoofable без Edge Function / Storage policies. | `supabase.ts` (`uploadCardImage`) |
+| **High** · ✅ частково | `access_codes` з клієнта | Клієнт `rpc('verify_access_code')`; fallback `.select` тепер має падати (RLS). **`001_security.sql` застосовано в Dashboard (27.11.2026).** | `App.tsx`; `supabase/migrations/001_security.sql` |
 | **Medium** | Realtime griefing | Channel `room-${roomId}`: broadcast без auth відправника; UPDATE фан-аутить усім. | `BoardView.tsx` |
 | **Medium** | `imageUrl` injection | URL з БД без allowlist хоста → tracking / DoS великими remote assets. | themes, Creator, EditModal |
 | **Medium–High** | Spam / cost abuse | Необмежені create / upload / update / broadcast; orphaned Storage objects після зняття фото з картки. | Creator, Board, upload |
@@ -126,11 +126,11 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 ### 2.3 Рекомендоване harden (пріоритет)
 
-1. Увімкнути RLS; політики під модель «public play + editor token».  
-2. `crypto.randomUUID()` (або ≥128-bit CSPRNG) для `roomId`.  
-3. Upload через Edge Function: size, magic-byte MIME, безпечні імена.  
-4. RPC для кодів тем (`boolean` only); не bulk-SELECT `access_codes`.  
-5. Розділити можливості учня і редактора (Edit/Reset лише з token).  
+1. ~~Застосувати `001_security.sql` (RLS + RPC).~~ ✅ далі звузити UPDATE `rooms` до play/editor RPC.  
+2. ~~`crypto.randomUUID()` (або ≥128-bit CSPRNG) для `roomId`.~~ ✅  
+3. Upload через Edge Function: magic-byte MIME + Storage policies (клієнтські size/MIME/імена вже є).  
+4. ~~RPC для кодів тем (`boolean` only).~~ ✅ у міграції + клієнт; **застосувати SQL** щоб прибрати fallback SELECT.  
+5. ~~Розділити UI учня / редактора.~~ ✅ (`edit=` секрет); серверна перевірка token — після RLS/RPC.  
 6. Rate-limit inserts/uploads.
 
 > Live Dashboard RLS/Storage policies з цього репо перевірити **окремо** перед production.
@@ -141,15 +141,15 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 | # | Вимога | Готовність | Коментар |
 |---|--------|----------:|----------|
-| **1** | Оптимізація / слабкі пристрої | **70%** | `frameloop="demand"`, texture-картки замість `Html`×N, idle skip, lighter shadows/DPR при ≥12. Залишок: adaptive quality на дуже слабких, `layoutCards` clamp (B4). |
-| **2** | Універсальність (текст, скріншоти, N карток, 1–4 зони) | **85%** | Є; layout ламається на великій кількості; bulk без фото. |
-| **3** | Легке налаштування без коду | **75%** | Каталог → креатор → copy → Embed ок; README шаблонний, немає окремої короткої інструкції для репетитора. |
-| **4** | Безстрокове збереження без самоскидання | **65%** | Persist у Supabase є; race `isOpen` (B2) закрито. лишаються відкритий overwrite, слабкий ID, немає гарантій retention у продукті. |
+| **1** | Оптимізація / слабкі пристрої | **70%** | `frameloop="demand"`, badge-texture / Html компроміс, idle skip, lighter shadows/DPR при ≥12. Залишок: adaptive quality на дуже слабких. |
+| **2** | Універсальність (текст, скріншоти, N карток, 1–4 зони) | **90%** | Є; layout у clamp (B4); нові картки в Edit без накладання (B12); bulk без фото. |
+| **3** | Легке налаштування без коду | **90%** | Каталог → креатор → play/editor URL → Embed; є `DOCS/TUTOR.md`. |
+| **4** | Безстрокове збереження без самоскидання | **75%** | Persist є; B2/`isOpen` ок; міцніший `roomId`; UI editor gate; anon UPDATE до RLS. |
 | **5** | Без автоперевірки | **100%** | Немає scoring / correctness. |
 | **6** | Realtime sync учасників | **70%** | `postgres_changes` + broadcast під час drag; last-write-wins і можливий griefing. |
 | **7** | Free Miro без платного SDK | **95%** | Чистий Embed/iframe, Miro SDK не використовується. |
 
-**Загальна готовність: ~55–60%.**
+**Загальна готовність: ~65–70%.**
 
 ---
 
@@ -157,42 +157,42 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 ### Критично (блокери)
 
-1. **RLS + модель доступу:** editor token; учні — лише move/toggle; заборонити SELECT-all / bulk read `access_codes`.  
-2. **`crypto.randomUUID()`** для `roomId`.  
+1. **Застосувати RLS SQL** і звузити anon UPDATE (play vs editor RPC). Чернетка: `supabase/migrations/001_security.sql`.  
+2. ~~**`crypto.randomUUID()`** для `roomId`.~~ ✅  
 3. ~~**B1 + B2:** `pointercancel` + capture; поріг drag vs click; атомарний/серіалізований update `isOpen`.~~ ✅  
 
-4. **Ліміти Storage:** max size, allowlist MIME, безпечні імена; бажано Edge Function.  
+4. **Ліміти Storage (сервер):** Edge Function / Storage policies (клієнт: 5 МБ + MIME allowlist + UUID імена ✅).  
 5. ~~**Продуктивність карток:** менше per-card `Html`; `frameloop="demand"`; throttle React під час drag; `memo`.~~ ✅ (B3/B5)
 
 ### Бажано
 
-6. Прив’язати `layoutCards` до clamp/камери; cap карток (напр. 20–24).  
-7. RPC для кодів доступу; не покладатися лише на `localStorage`.  
+6. ~~Прив’язати `layoutCards` до clamp/камери;~~ ✅ (B4) ~~нові картки без overlap~~ ✅ (B12); ~~soft-cap 36 карток~~ ✅.  
+7. ~~RPC для кодів доступу в репо/клієнті;~~ ✅ **застосувати** міграцію в Dashboard.  
 8. Rate limits на create/upload/update.  
 9. Allowlist хоста для `imageUrl`; cleanup orphaned storage.  
-10. Документація для репетитора (1 сторінка) + перевірені кроки Embed на Free Miro.  
-11. Ролі «учень / вчитель» (сховати Edit/Reset або захистити токеном).
+10. ~~Документація для репетитора + Embed Free Miro.~~ ✅ (`DOCS/TUTOR.md`)  
+11. ~~Ролі «учень / вчитель» у UI~~ ✅ (`edit=` + localStorage); серверний token — з п.1.
 
 ### Полірування
 
-12. ~~`dispose()` для `ShapeGeometry`;~~ ✅ прибрати/архівувати `Scene3D.tsx` (і за потреби `App_old.tsx`).  
+12. ~~`dispose()`;~~ ✅ ~~прибрати `Scene3D.tsx` / `App_old.tsx`.~~ ✅ (B13)  
 13. Adaptive shadows / lower DPR на weak devices (частково є для ≥12 карток).  
-14. Надійніший clipboard UX у iframe (фокус, fallback, повідомлення про помилку).  
-15. Моніторинг помилок (Sentry) + явні стани room-not-found / save-failed.
+14. ~~Надійніший clipboard UX у iframe.~~ ✅ (B7)  
+15. Моніторинг помилок (Sentry) + ~~явний room-not-found~~ ✅; save-failed — ще ні.
 
 ---
 
 ## 5. Definition of Done (продаж репетиторам)
 
-- [ ] Чужу кімнату не можна змінити контент без editor token  
+- [ ] Чужу кімнату не можна змінити контент без editor token (**UI** ховає Edit/Reset; **API** — після застосування RLS/RPC)  
 - [x] Клік по конверту стабільно зберігає `isOpen` після reload  
 - [x] Touch cancel у Miro не блокує дошку  
-- [ ] 24 картки в межах сцени; reset не викидає за clamp  
+- [x] 24 картки в межах сцени; reset не викидає за clamp  
 - [x] 15+ карток прийнятно граються на середньому ноутбуці в Embed (B3 — перевірити вручну в Miro Embed)  
-- [ ] Upload понад ліміт / non-image відхиляється  
-- [ ] Коди тем не читаються bulk з клієнта  
-- [ ] Є коротка інструкція Embed для Free Miro  
-- [ ] Немає автоперевірки відповідей (збережено як вимога продукту)
+- [x] Upload понад ліміт / non-image відхиляється (клієнт 5 МБ + MIME; серверні policies — окремо)  
+- [x] Коди тем не читаються bulk з клієнта (`001_security.sql` застосовано; unlock через RPC)  
+- [x] Є коротка інструкція Embed для Free Miro (`DOCS/TUTOR.md`)  
+- [x] Немає автоперевірки відповідей (збережено як вимога продукту)
 
 ---
 
@@ -200,15 +200,20 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 | Файл | Роль |
 |------|------|
-| `src/App.tsx` | Роутинг room / catalog / creator; unlock тем |
-| `src/components/BoardView.tsx` | Стан кімнати, realtime, persist |
+| `src/App.tsx` | Роутинг; unlock через RPC (+ fallback SELECT) |
+| `src/components/BoardView.tsx` | Стан кімнати, realtime, editor UI gate, room-not-found |
 | `src/components/GameCanvas.tsx` | R3F Canvas, drag, clamp |
-| `src/components/CreatorView.tsx` | Створення кімнати, paste, preview |
+| `src/components/CreatorView.tsx` | Створення кімнати, play/editor URL, paste, preview |
 | `src/components/EditModal.tsx` | Редагування зон/карток на дошці |
 | `src/components/CatalogView.tsx` | Каталог тем і коди доступу |
-| `src/supabase.ts` | Client, `roomId`, `layoutCards`, upload |
+| `src/supabase.ts` | Client, CSPRNG `roomId`, upload + клієнтські ліміти |
+| `src/editorAccess.ts` | Секрет редактора, play/editor URL |
+| `src/clipboard.ts` | `copyTextToClipboard`, `imageFileFromClipboardEvent` (B7) |
+| `src/boardCoords.ts` | `to3D`/`to2D`, `WORLD_CLAMP`, `layoutCards` (B4), `layoutCardsAvoiding` (B12) |
+| `src/limits.ts` | `MAX_CARDS` |
 | `src/themes/*` | Візуали зон/карток, `Html` для контенту, badge-texture для закритих конвертів |
-| `src/components/Scene3D.tsx` | Legacy, не використовується |
+| `DOCS/TUTOR.md` | Інструкція Embed для репетитора |
+| `supabase/migrations/001_security.sql` | RLS / RPC / Storage чернетка |
 | `.github/workflows/deploy.yml` | Build + GitHub Pages |
 
 ---

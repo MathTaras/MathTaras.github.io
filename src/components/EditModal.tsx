@@ -1,6 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Card, DraftCard, Zone } from '../types';
-import { layoutCards, uploadCardImage } from '../supabase';
+import { layoutCardsAvoiding } from '../boardCoords';
+import { imageFileFromClipboardEvent } from '../clipboard';
+import { MAX_CARDS } from '../limits';
+import { uploadCardImage } from '../supabase';
 
 type EditModalProps = {
     zones: Zone[];
@@ -14,6 +17,9 @@ export function EditModal({ zones, cards, onClose, onSave }: EditModalProps) {
     const [editDrafts, setEditDrafts] = useState<DraftCard[]>(
         cards.map((c) => ({ id: c.id, text: c.text, imageUrl: c.imageUrl }))
     );
+    const pasteTargetIdRef = useRef<string | null>(null);
+    const editDraftsRef = useRef(editDrafts);
+    editDraftsRef.current = editDrafts;
 
     const addEditZone = () => {
         if (editZones.length < 4) {
@@ -34,17 +40,29 @@ export function EditModal({ zones, cards, onClose, onSave }: EditModalProps) {
             prev.map((c) => (c.id === id ? { ...c, imageUrl: url || c.imageUrl, uploading: false } : c))
         );
     };
+    const handleImageAttachRef = useRef(handleImageAttach);
+    handleImageAttachRef.current = handleImageAttach;
 
-    const handlePaste = async (e: React.ClipboardEvent, id: string) => {
-        for (const item of e.clipboardData.items) {
-            if (item.type.startsWith('image/')) {
-                e.preventDefault();
-                const file = item.getAsFile();
-                if (file) await handleImageAttach(id, file);
-                break;
-            }
-        }
-    };
+    // Ctrl+V зі скріншотом на рівні вікна (не лише focused input) — B7
+    useEffect(() => {
+        const onPaste = (e: ClipboardEvent) => {
+            const file = imageFileFromClipboardEvent(e);
+            if (!file) return;
+
+            const drafts = editDraftsRef.current;
+            const targetId =
+                pasteTargetIdRef.current && drafts.some((d) => d.id === pasteTargetIdRef.current)
+                    ? pasteTargetIdRef.current
+                    : drafts.find((d) => !d.imageUrl)?.id ?? drafts[drafts.length - 1]?.id;
+
+            if (!targetId) return;
+            e.preventDefault();
+            void handleImageAttachRef.current(targetId, file);
+        };
+
+        window.addEventListener('paste', onPaste);
+        return () => window.removeEventListener('paste', onPaste);
+    }, []);
 
     const handleSave = async () => {
         const validDrafts = editDrafts.filter((d) => d.text.trim().length > 0 || d.imageUrl);
@@ -55,14 +73,22 @@ export function EditModal({ zones, cards, onClose, onSave }: EditModalProps) {
             label: label.trim(),
         }));
 
-        const generatedLayout = layoutCards(validDrafts);
-        const updatedCards: Card[] = validDrafts.map((draft, idx) => {
+        // Існуючі — старі координати; нові — слоти без накладання (B12)
+        const kept: Card[] = [];
+        const brandNew: DraftCard[] = [];
+        for (const draft of validDrafts) {
             const existing = cards.find((c) => c.id === draft.id);
             if (existing) {
-                return { ...existing, text: draft.text.trim(), imageUrl: draft.imageUrl };
+                kept.push({ ...existing, text: draft.text.trim(), imageUrl: draft.imageUrl });
+            } else {
+                brandNew.push(draft);
             }
-            return generatedLayout[idx];
-        });
+        }
+        const placedNew = layoutCardsAvoiding(
+            brandNew,
+            kept.map((c) => ({ x: c.x, y: c.y }))
+        );
+        const updatedCards: Card[] = [...kept, ...placedNew];
 
         await onSave(updatedZones, updatedCards);
     };
@@ -184,7 +210,9 @@ export function EditModal({ zones, cards, onClose, onSave }: EditModalProps) {
                                     <input
                                         value={draft.text}
                                         placeholder="Текст або Ctrl+V фото..."
-                                        onPaste={(e) => handlePaste(e, draft.id)}
+                                        onFocus={() => {
+                                            pasteTargetIdRef.current = draft.id;
+                                        }}
                                         onChange={(e) =>
                                             setEditDrafts((prev) =>
                                                 prev.map((d) => (d.id === draft.id ? { ...d, text: e.target.value } : d))
@@ -212,7 +240,7 @@ export function EditModal({ zones, cards, onClose, onSave }: EditModalProps) {
                                         📷
                                         <input
                                             type="file"
-                                            accept="image/*"
+                                            accept="image/jpeg,image/png,image/webp,image/gif"
                                             hidden
                                             onChange={(e) => {
                                                 const f = e.target.files?.[0];
@@ -270,21 +298,27 @@ export function EditModal({ zones, cards, onClose, onSave }: EditModalProps) {
                             </div>
                         ))}
 
-                        <button
-                            type="button"
-                            onClick={() => setEditDrafts([...editDrafts, { id: `c-${Date.now()}`, text: '' }])}
-                            style={{
-                                padding: '6px',
-                                borderRadius: 6,
-                                border: '1px dashed #94a3b8',
-                                background: '#fff',
-                                fontSize: 12,
-                                fontWeight: 600,
-                                color: '#475569',
-                            }}
-                        >
-                            + Додати картку
-                        </button>
+                        {editDrafts.length < MAX_CARDS ? (
+                            <button
+                                type="button"
+                                onClick={() => setEditDrafts([...editDrafts, { id: `c-${Date.now()}`, text: '' }])}
+                                style={{
+                                    padding: '6px',
+                                    borderRadius: 6,
+                                    border: '1px dashed #94a3b8',
+                                    background: '#fff',
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    color: '#475569',
+                                }}
+                            >
+                                + Додати картку ({editDrafts.length}/{MAX_CARDS})
+                            </button>
+                        ) : (
+                            <div style={{ fontSize: 12, color: '#64748b' }}>
+                                Досягнуто ліміт {MAX_CARDS} карток
+                            </div>
+                        )}
                     </div>
                 </div>
 

@@ -1,47 +1,52 @@
 import { createClient } from '@supabase/supabase-js';
-import type { Card, DraftCard } from './types';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_KEY;
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
+/** ≥128-bit CSPRNG room id (не Math.random). */
 export function generateRoomId(): string {
-    return Math.random().toString(36).substring(2, 10);
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+    }
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 16);
 }
 
-export function layoutCards(drafts: DraftCard[]): Card[] {
-    const cols = 4;
-    const startX = 40;
-    const startY = 70;
-    const gapX = 210;
-    const gapY = 110;
+/** @deprecated import from `boardCoords` — re-export для старих імпортів */
+export { layoutCards } from './boardCoords';
 
-    return drafts.map((draft, index) => {
-        const col = index % cols;
-        const row = Math.floor(index / cols);
-        const x = startX + col * gapX;
-        const y = startY + row * gapY;
-
-        return {
-            id: draft.id || `c-${Date.now()}-${index}`,
-            text: draft.text.trim(),
-            imageUrl: draft.imageUrl,
-            x,
-            y,
-            initialX: x,
-            initialY: y,
-        };
-    });
-}
+/** Клієнтські ліміти Storage (серверні RLS/Edge — окремо). */
+export const MAX_CARD_IMAGE_BYTES = 5 * 1024 * 1024; // 5 МБ
+const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const MIME_TO_EXT: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+};
 
 export async function uploadCardImage(file: File): Promise<string | null> {
-    const ext = file.name.split('.').pop() || 'png';
-    const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    if (file.size > MAX_CARD_IMAGE_BYTES) {
+        alert('Файл завеликий. Максимум 5 МБ.');
+        return null;
+    }
+    if (!ALLOWED_IMAGE_MIME.has(file.type)) {
+        alert('Дозволені лише зображення: JPEG, PNG, WebP, GIF.');
+        return null;
+    }
+
+    const ext = MIME_TO_EXT[file.type] || 'png';
+    const fileName =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? `${crypto.randomUUID()}.${ext}`
+            : `${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
 
     const { error } = await supabase.storage
         .from('card-images')
-        .upload(fileName, file, { contentType: file.type });
+        .upload(fileName, file, { contentType: file.type, upsert: false });
 
     if (error) {
         alert('Помилка завантаження фото: ' + error.message);

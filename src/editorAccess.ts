@@ -37,23 +37,21 @@ export function getStoredEditorSecret(roomId: string): string | null {
     }
 }
 
-/** Показувати Edit/Reset лише з валідним секретом (URL або localStorage). */
-export function canEditRoom(roomId: string): boolean {
+/** Секрет для RPC editor_update_room (URL має пріоритет). */
+export function resolveEditorSecret(roomId: string): string | null {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get('edit');
-    const stored = getStoredEditorSecret(roomId);
-
     if (fromUrl && fromUrl.length >= 8) {
-        if (!stored || stored === fromUrl) {
-            adoptEditorSecretFromUrl(roomId);
-            return true;
-        }
-        // URL секрет не збігається зі збереженим — усе одно довіряємо URL (нове посилання)
         adoptEditorSecretFromUrl(roomId);
-        return true;
+        return fromUrl;
     }
+    const stored = getStoredEditorSecret(roomId);
+    return stored && stored.length >= 8 ? stored : null;
+}
 
-    return Boolean(stored && stored.length >= 8);
+/** Показувати Edit/Reset лише з вірним секретом (URL або localStorage). */
+export function canEditRoom(roomId: string): boolean {
+    return Boolean(resolveEditorSecret(roomId));
 }
 
 export function buildPlayUrl(roomId: string): string {

@@ -46,6 +46,8 @@ export default function App() {
     const roomId = new URLSearchParams(window.location.search).get('room');
     const [unlockedThemes, setUnlockedThemes] = useState<ThemeId[]>(getInitialUnlocked);
     const [selectedTheme, setSelectedTheme] = useState<ThemeId | null>(null);
+    /** Демо без коду — можна крутити сцену, але не створювати кімнату. */
+    const [isTrial, setIsTrial] = useState(false);
 
     const handleUnlockWithCode = async (themeId: ThemeId, code: string): Promise<boolean> => {
         const trimmed = code.trim();
@@ -86,12 +88,32 @@ export default function App() {
             ) : selectedTheme ? (
                 <CreatorView
                     themeId={selectedTheme}
-                    onBack={() => setSelectedTheme(null)}
+                    isTrial={isTrial}
+                    onBack={() => {
+                        setSelectedTheme(null);
+                        setIsTrial(false);
+                    }}
+                    onUnlockWithCode={
+                        isTrial
+                            ? async (code) => {
+                                  const ok = await handleUnlockWithCode(selectedTheme, code);
+                                  if (ok) setIsTrial(false);
+                                  return ok;
+                              }
+                            : undefined
+                    }
                 />
             ) : (
                 <CatalogView
                     unlockedThemes={unlockedThemes}
-                    onSelectTheme={(id) => setSelectedTheme(id)}
+                    onSelectTheme={(id) => {
+                        setIsTrial(false);
+                        setSelectedTheme(id);
+                    }}
+                    onTryTheme={(id) => {
+                        setIsTrial(true);
+                        setSelectedTheme(id);
+                    }}
                     onUnlockWithCode={handleUnlockWithCode}
                 />
             )}

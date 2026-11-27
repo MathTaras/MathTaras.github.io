@@ -297,11 +297,16 @@ function GlobalDragController({
     return null;
 }
 
-/** Перший кадр після mount Canvas (frameloop=demand). */
+/** Кадри після mount / після resolve Suspense (frameloop=demand + Html). */
 function KickFrame() {
     const invalidate = useThree((s) => s.invalidate);
     useEffect(() => {
         invalidate();
+        const id = requestAnimationFrame(() => {
+            invalidate();
+            requestAnimationFrame(() => invalidate());
+        });
+        return () => cancelAnimationFrame(id);
     }, [invalidate]);
     return null;
 }
@@ -437,6 +442,8 @@ export function GameCanvas({
             />
 
             <Suspense fallback={null}>
+                {/* Після lazy-тем: ще раз invalidate, щоб Html одразу спроектувався */}
+                <KickFrame />
                 {zones.map((zone, idx) => (
                     <ZoneComponent
                         key={zone.id}

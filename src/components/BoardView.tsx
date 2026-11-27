@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import type { Card, ThemeId, Zone } from '../types';
 import { clampCardXY } from '../boardCoords';
-import { canEditRoom } from '../editorAccess';
-import { supabase } from '../supabase';
+import { canEditRoom, resolveEditorSecret } from '../editorAccess';
+import { editorUpdateRoom, playPatchCards, supabase } from '../supabase';
 import { resolveTheme } from '../themes';
 import { GameCanvas } from './GameCanvas';
 import { EditModal } from './EditModal';
@@ -107,10 +107,8 @@ export function BoardView({ roomId }: { roomId: string }) {
         const snapshot = cardsRef.current;
         isDraggingRef.current = false;
         setCards(snapshot);
-        await supabase
-            .from('rooms')
-            .update({ cards: snapshot, updated_at: new Date().toISOString() })
-            .eq('id', roomId);
+        const err = await playPatchCards(roomId, snapshot);
+        if (err) alert('Не вдалося зберегти позицію: ' + err);
     };
 
     const handleCardToggleOpen = async (id: string) => {
@@ -119,13 +117,16 @@ export function BoardView({ roomId }: { roomId: string }) {
         );
         cardsRef.current = updated;
         setCards(updated);
-        await supabase
-            .from('rooms')
-            .update({ cards: updated, updated_at: new Date().toISOString() })
-            .eq('id', roomId);
+        const err = await playPatchCards(roomId, updated);
+        if (err) alert('Не вдалося зберегти стан картки: ' + err);
     };
 
     const handleReset = async () => {
+        const token = resolveEditorSecret(roomId);
+        if (!token) {
+            alert('Потрібне посилання редактора, щоб скинути позиції.');
+            return;
+        }
         // Clamp initialXY: старі кімнати могли мати layout поза межами (B4)
         const resetCards = cards.map((c) => {
             const pos = clampCardXY(c.initialX, c.initialY);
@@ -139,25 +140,28 @@ export function BoardView({ roomId }: { roomId: string }) {
             };
         });
         setCards(resetCards);
-        await supabase
-            .from('rooms')
-            .update({ cards: resetCards, updated_at: new Date().toISOString() })
-            .eq('id', roomId);
+        cardsRef.current = resetCards;
+        const err = await editorUpdateRoom(roomId, token, zones, resetCards);
+        if (err) alert('Не вдалося скинути: ' + err);
     };
 
     const handleSaveEdit = async (updatedZones: Zone[], updatedCards: Card[]) => {
+        const token = resolveEditorSecret(roomId);
+        if (!token) {
+            alert('Потрібне посилання редактора, щоб зберегти зміни.');
+            return;
+        }
+
+        const err = await editorUpdateRoom(roomId, token, updatedZones, updatedCards);
+        if (err) {
+            alert('Не вдалося зберегти зміни: ' + err);
+            return;
+        }
+
         setZones(updatedZones);
         setCards(updatedCards);
+        cardsRef.current = updatedCards;
         setIsEditing(false);
-
-        await supabase
-            .from('rooms')
-            .update({
-                zones: updatedZones,
-                cards: updatedCards,
-                updated_at: new Date().toISOString(),
-            })
-            .eq('id', roomId);
     };
 
     if (loadState === 'loading' || (loadState === 'ready' && !themeId)) {

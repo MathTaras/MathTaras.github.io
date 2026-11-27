@@ -1,9 +1,35 @@
 import { createClient } from '@supabase/supabase-js';
+import type { Card, Zone } from './types';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_KEY;
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+/** Учень: лише x/y/isOpen (після 002_play_editor_rpc.sql). */
+export async function playPatchCards(roomId: string, cards: Card[]): Promise<string | null> {
+    const { error } = await supabase.rpc('play_patch_cards', {
+        p_room_id: roomId,
+        p_cards: cards,
+    });
+    return error?.message ?? null;
+}
+
+/** Учитель: zones+cards з editor_token (після 002_play_editor_rpc.sql). */
+export async function editorUpdateRoom(
+    roomId: string,
+    token: string,
+    zones: Zone[],
+    cards: Card[]
+): Promise<string | null> {
+    const { error } = await supabase.rpc('editor_update_room', {
+        p_room_id: roomId,
+        p_token: token,
+        p_zones: zones,
+        p_cards: cards,
+    });
+    return error?.message ?? null;
+}
 
 /** ≥128-bit CSPRNG room id (не Math.random). */
 export function generateRoomId(): string {

@@ -44,9 +44,6 @@ export function EnvelopeZone({ zone, position, width }: ZoneVisualProps) {
                     zIndexRange={[40, 10]}
                     position={[0, 0.32, 1.28]}
                     center
-                    sprite
-                    transform
-                    scale={0.4}
                     style={{ pointerEvents: 'none' }}
                 >
                     <div
@@ -56,7 +53,7 @@ export function EnvelopeZone({ zone, position, width }: ZoneVisualProps) {
                             padding: '6px 22px',
                             borderRadius: 12,
                             fontWeight: 800,
-                            fontSize: 22,
+                            fontSize: 16,
                             color: '#1e293b',
                             whiteSpace: 'nowrap',
                             boxShadow: '0 4px 10px rgba(0,0,0,0.2)',
@@ -230,32 +227,29 @@ export function EnvelopeCard({ card, index, isDragging }: CardVisualProps) {
                 </mesh>
             )}
 
-            {/* Аркуш із завданням — Html (чіткий текст); unmount з затримкою (B9) */}
+            {/* Аркуш із завданням — screen-space Html; unmount з затримкою (B9) */}
             {showPaperHtml && (
                 <group ref={paperRef} position={[0, 0.1, -0.15]}>
                     <Html
                         zIndexRange={[40, 10]}
                         center
-                        sprite
-                        transform
-                        scale={0.45}
                         style={{ pointerEvents: 'none', userSelect: 'none' }}
                     >
                         <div
                             style={{
-                                minWidth: 170,
-                                maxWidth: 280,
+                                minWidth: 130,
+                                maxWidth: 220,
                                 background: '#ffffff',
                                 border: '3px solid #3b82f6',
                                 borderRadius: 12,
-                                padding: card.imageUrl ? '8px' : '12px 16px',
+                                padding: card.imageUrl ? '6px' : '10px 14px',
                                 display: 'flex',
                                 flexDirection: 'column',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 textAlign: 'center',
                                 fontWeight: 700,
-                                fontSize: 18,
+                                fontSize: 15,
                                 color: '#1e293b',
                                 boxShadow: '0 12px 28px rgba(15, 23, 42, 0.22)',
                             }}

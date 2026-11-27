@@ -11,12 +11,12 @@
 
 MVP закриває ядро сценарію (створити кімнату → Embed у Miro → тягати картки з realtime), але до комерційного продажу блокують:
 
-1. **Безпека бекенду** — anon UPDATE ще відкритий, доки не застосовано RLS/RPC з `supabase/migrations/`; UI вже ховає Edit/Reset без editor-секрета  
+1. ~~**Безпека бекенду** — відкритий anon UPDATE~~ ✅ `002` застосовано (play/editor RPC)  
 2. ~~**Гонка збереження `isOpen`** при кліку по конверту~~ ✅ виправлено (B2)  
 3. ~~**Зависання drag** без обробки `pointercancel`~~ ✅ виправлено (B1)  
 4. ~~**FPS на 15–30+ картках** через `Html` × N + always-on render loop~~ ✅ пом’якшено (B3)
 
-**Орієнтовна готовність до продажу репетиторам: ~65–70%.**
+**Орієнтовна готовність до продажу репетиторам: ~75–80%.**
 
 ---
 
@@ -107,14 +107,14 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 `VITE_SUPABASE_KEY` потрапляє в браузерний бандл — це очікувано для anon-ключа. Безпечність залежить **виключно** від RLS.
 
-У репозиторії **немає** `*.sql` / міграцій / політик Storage. Стан RLS у Dashboard **неверифікований з коду**; клієнт розрахований на anon `insert` / `select` / `update` + Storage `upload`.
+Міграції: `001_security.sql` + `002_play_editor_rpc.sql` **застосовано** в Dashboard (27.11.2026). Storage policies — ще окремо.
 
 ### 2.2 Знахідки
 
 | Severity | Ризик | Суть | Де |
 |----------|-------|------|-----|
-| **Critical** | Відкритий multi-tenant write | Знаючи `?room=…` (або підібравши ID), будь-хто може змінювати картки/зони/скидати. «Редагувати» без пароля власника. | `BoardView.tsx`, `CreatorView.tsx`, `App.tsx` |
-| **Critical** | RLS відсутній у репо | Або політики лише в Dashboard (невідомо), або anon має широкі права. Publishable key «безпечний» лише з least-privilege RLS. | репо-wide |
+| **Critical** · ✅ | Відкритий multi-tenant write | `play_patch_cards` + `editor_update_room`; прямий UPDATE знято. Старі кімнати без `editor_token` — лише play. | `002` ✅; `BoardView.tsx`; `supabase.ts` |
+| **Critical** · ✅ | RLS у репо | `001`+`002` застосовано; `editor_token` не в SELECT. | `supabase/migrations/` |
 | **High** · ✅ частково | Слабкий `roomId` | ~~`Math.random` ≤8 base36~~ → `crypto.randomUUID()` / `getRandomValues`, 16 hex/base36 символів. Brute-force значно важчий; RLS/token усе ще потрібні. | `supabase.ts` (`generateRoomId`) |
 | **High** · ✅ частково (клієнт) | Storage без лімітів | **Клієнт:** max 5 МБ; allowlist MIME (jpeg/png/webp/gif); ім’я = UUID + ext з MIME (не з `file.name`); `accept` звужено. MIME все ще spoofable без Edge Function / Storage policies. | `supabase.ts` (`uploadCardImage`) |
 | **High** · ✅ частково | `access_codes` з клієнта | Клієнт `rpc('verify_access_code')`; fallback `.select` тепер має падати (RLS). **`001_security.sql` застосовано в Dashboard (27.11.2026).** | `App.tsx`; `supabase/migrations/001_security.sql` |
@@ -126,11 +126,11 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 ### 2.3 Рекомендоване harden (пріоритет)
 
-1. ~~Застосувати `001_security.sql` (RLS + RPC).~~ ✅ далі звузити UPDATE `rooms` до play/editor RPC.  
-2. ~~`crypto.randomUUID()` (або ≥128-bit CSPRNG) для `roomId`.~~ ✅  
-3. Upload через Edge Function: magic-byte MIME + Storage policies (клієнтські size/MIME/імена вже є).  
-4. ~~RPC для кодів тем (`boolean` only).~~ ✅ у міграції + клієнт; **застосувати SQL** щоб прибрати fallback SELECT.  
-5. ~~Розділити UI учня / редактора.~~ ✅ (`edit=` секрет); серверна перевірка token — після RLS/RPC.  
+1. ~~`001` + `002` (RLS + play/editor RPC).~~ ✅  
+2. ~~`crypto.randomUUID()` для `roomId`.~~ ✅  
+3. Upload: Storage policies / Edge Function (клієнтські ліміти вже є).  
+4. ~~RPC кодів тем.~~ ✅  
+5. ~~UI + серверний editor token.~~ ✅  
 6. Rate-limit inserts/uploads.
 
 > Live Dashboard RLS/Storage policies з цього репо перевірити **окремо** перед production.
@@ -144,12 +144,12 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 | **1** | Оптимізація / слабкі пристрої | **70%** | `frameloop="demand"`, badge-texture / Html компроміс, idle skip, lighter shadows/DPR при ≥12. Залишок: adaptive quality на дуже слабких. |
 | **2** | Універсальність (текст, скріншоти, N карток, 1–4 зони) | **90%** | Є; layout у clamp (B4); нові картки в Edit без накладання (B12); bulk без фото. |
 | **3** | Легке налаштування без коду | **90%** | Каталог → креатор → play/editor URL → Embed; є `DOCS/TUTOR.md`. |
-| **4** | Безстрокове збереження без самоскидання | **75%** | Persist є; B2/`isOpen` ок; міцніший `roomId`; UI editor gate; anon UPDATE до RLS. |
+| **4** | Безстрокове збереження без самоскидання | **85%** | Persist + play/editor RPC; після `002` контент без token не переписати. |
 | **5** | Без автоперевірки | **100%** | Немає scoring / correctness. |
 | **6** | Realtime sync учасників | **70%** | `postgres_changes` + broadcast під час drag; last-write-wins і можливий griefing. |
 | **7** | Free Miro без платного SDK | **95%** | Чистий Embed/iframe, Miro SDK не використовується. |
 
-**Загальна готовність: ~65–70%.**
+**Загальна готовність: ~75–80%.**
 
 ---
 
@@ -157,34 +157,34 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 
 ### Критично (блокери)
 
-1. **Застосувати RLS SQL** і звузити anon UPDATE (play vs editor RPC). Чернетка: `supabase/migrations/001_security.sql`.  
+1. ~~Звузити anon UPDATE (play vs editor RPC).~~ ✅ `002` застосовано  
 2. ~~**`crypto.randomUUID()`** для `roomId`.~~ ✅  
-3. ~~**B1 + B2:** `pointercancel` + capture; поріг drag vs click; атомарний/серіалізований update `isOpen`.~~ ✅  
+3. ~~**B1 + B2.**~~ ✅  
 
-4. **Ліміти Storage (сервер):** Edge Function / Storage policies (клієнт: 5 МБ + MIME allowlist + UUID імена ✅).  
-5. ~~**Продуктивність карток:** менше per-card `Html`; `frameloop="demand"`; throttle React під час drag; `memo`.~~ ✅ (B3/B5)
+4. **Ліміти Storage (сервер):** Edge Function / Storage policies (клієнт ✅).  
+5. ~~**Продуктивність карток.**~~ ✅ (B3/B5)
 
 ### Бажано
 
-6. ~~Прив’язати `layoutCards` до clamp/камери;~~ ✅ (B4) ~~нові картки без overlap~~ ✅ (B12); ~~soft-cap 36 карток~~ ✅.  
-7. ~~RPC для кодів доступу в репо/клієнті;~~ ✅ **застосувати** міграцію в Dashboard.  
+6. ~~layout clamp / avoid overlap / soft-cap.~~ ✅  
+7. ~~RPC кодів доступу.~~ ✅ (`001`)  
 8. Rate limits на create/upload/update.  
 9. Allowlist хоста для `imageUrl`; cleanup orphaned storage.  
-10. ~~Документація для репетитора + Embed Free Miro.~~ ✅ (`DOCS/TUTOR.md`)  
-11. ~~Ролі «учень / вчитель» у UI~~ ✅ (`edit=` + localStorage); серверний token — з п.1.
+10. ~~Документація репетитора.~~ ✅  
+11. ~~Ролі учень / вчитель (UI + RPC).~~ ✅
 
 ### Полірування
 
-12. ~~`dispose()`;~~ ✅ ~~прибрати `Scene3D.tsx` / `App_old.tsx`.~~ ✅ (B13)  
+12. ~~legacy Scene3D.~~ ✅  
 13. Adaptive shadows / lower DPR на weak devices (частково є для ≥12 карток).  
-14. ~~Надійніший clipboard UX у iframe.~~ ✅ (B7)  
-15. Моніторинг помилок (Sentry) + ~~явний room-not-found~~ ✅; save-failed — ще ні.
+14. ~~Clipboard UX.~~ ✅ (B7)  
+15. Sentry; ~~room-not-found~~ ✅; ~~alert при save-failed~~ ✅ (базовий).
 
 ---
 
 ## 5. Definition of Done (продаж репетиторам)
 
-- [ ] Чужу кімнату не можна змінити контент без editor token (**UI** ховає Edit/Reset; **API** — після застосування RLS/RPC)  
+- [x] Чужу кімнату не можна змінити контент без editor token (`002` застосовано; перевірити смоуком play vs editor)  
 - [x] Клік по конверту стабільно зберігає `isOpen` після reload  
 - [x] Touch cancel у Miro не блокує дошку  
 - [x] 24 картки в межах сцени; reset не викидає за clamp  
@@ -206,14 +206,15 @@ Production-шлях: `App` → `BoardView` → `GameCanvas` + themes.
 | `src/components/CreatorView.tsx` | Створення кімнати, play/editor URL, paste, preview |
 | `src/components/EditModal.tsx` | Редагування зон/карток на дошці |
 | `src/components/CatalogView.tsx` | Каталог тем і коди доступу |
-| `src/supabase.ts` | Client, CSPRNG `roomId`, upload + клієнтські ліміти |
-| `src/editorAccess.ts` | Секрет редактора, play/editor URL |
+| `src/supabase.ts` | Client, CSPRNG `roomId`, upload, `playPatchCards` / `editorUpdateRoom` |
+| `src/editorAccess.ts` | Секрет редактора, play/editor URL, `resolveEditorSecret` |
 | `src/clipboard.ts` | `copyTextToClipboard`, `imageFileFromClipboardEvent` (B7) |
 | `src/boardCoords.ts` | `to3D`/`to2D`, `WORLD_CLAMP`, `layoutCards` (B4), `layoutCardsAvoiding` (B12) |
 | `src/limits.ts` | `MAX_CARDS` |
 | `src/themes/*` | Візуали зон/карток, `Html` для контенту, badge-texture для закритих конвертів |
 | `DOCS/TUTOR.md` | Інструкція Embed для репетитора |
-| `supabase/migrations/001_security.sql` | RLS / RPC / Storage чернетка |
+| `supabase/migrations/001_security.sql` | RLS, access_codes RPC, `editor_token` |
+| `supabase/migrations/002_play_editor_rpc.sql` | play/editor RPC, revoke direct UPDATE |
 | `.github/workflows/deploy.yml` | Build + GitHub Pages |
 
 ---

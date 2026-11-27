@@ -16,9 +16,17 @@ import type { Card, ThemeId } from '../types';
 type CreatorViewProps = {
     themeId?: ThemeId;
     onBack?: () => void;
+    /** Демо до покупки: повний превʼю, без створення кімнати. */
+    isTrial?: boolean;
+    onUnlockWithCode?: (code: string) => Promise<boolean>;
 };
 
-export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
+export function CreatorView({
+    themeId,
+    onBack,
+    isTrial = false,
+    onUnlockWithCode,
+}: CreatorViewProps = {}) {
     const envTheme = import.meta.env.VITE_THEME;
     const themeParam = new URLSearchParams(window.location.search).get('theme');
     const activeTheme = resolveTheme(themeId || envTheme || themeParam);
@@ -35,6 +43,9 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
     const [editorUrl, setEditorUrl] = useState<string | null>(null);
     const [copied, setCopied] = useState<'play' | 'editor' | null>(null);
     const [copyError, setCopyError] = useState<string | null>(null);
+    const [trialCode, setTrialCode] = useState('');
+    const [trialCodeError, setTrialCodeError] = useState('');
+    const [trialUnlocking, setTrialUnlocking] = useState(false);
     /** Остання сфокусована картка — ціль для Ctrl+V навіть поза input (B7). */
     const pasteTargetIdRef = useRef<string | null>(null);
     const draftCardsRef = useRef(draftCards);
@@ -113,7 +124,18 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
         return () => window.removeEventListener('paste', onPaste);
     }, [inputMode, createdUrl]);
 
+    const handleTrialUnlock = async () => {
+        if (!onUnlockWithCode || !trialCode.trim()) return;
+        setTrialUnlocking(true);
+        setTrialCodeError('');
+        const ok = await onUnlockWithCode(trialCode.trim());
+        setTrialUnlocking(false);
+        if (!ok) setTrialCodeError('Невірний або неактивний код');
+    };
+
     const handleCreate = async () => {
+        if (isTrial) return;
+
         let validDrafts: DraftCard[] = [];
 
         if (inputMode === 'cards') {
@@ -147,7 +169,6 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
 
         const cards = layoutCards(validDrafts);
 
-        // editor_token — після міграції 001_security.sql; без колонки insert все одно пройде, якщо не надсилати поле
         const { error } = await supabase.from('rooms').insert({
             id: newRoomId,
             theme: activeTheme.id,
@@ -156,23 +177,10 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
             editor_token: editorSecret,
         });
 
-        // Якщо колонки ще немає — повтор без token (перехідний період)
-        const insertError =
-            error && /editor_token|schema cache|column/i.test(error.message)
-                ? (
-                      await supabase.from('rooms').insert({
-                          id: newRoomId,
-                          theme: activeTheme.id,
-                          zones,
-                          cards,
-                      })
-                  ).error
-                : error;
-
         setLoading(false);
 
-        if (insertError) {
-            alert('Помилка створення кімнати: ' + insertError.message);
+        if (error) {
+            alert('Помилка створення кімнати: ' + error.message);
             return;
         }
 
@@ -273,9 +281,27 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                     </button>
                 )}
                 <h2 style={{ marginBottom: 6, color: '#0f172a' }}>{activeTheme.title}</h2>
-                <p style={{ marginBottom: 22, color: '#64748b', fontSize: 14 }}>
+                <p style={{ marginBottom: 16, color: '#64748b', fontSize: 14 }}>
                     {activeTheme.subtitle} У будь-яку картку можна вставити скріншот через <b>Ctrl+V</b>.
                 </p>
+
+                {isTrial && (
+                    <div
+                        style={{
+                            marginBottom: 22,
+                            padding: '12px 14px',
+                            borderRadius: 10,
+                            background: '#eff6ff',
+                            border: '1px solid #bfdbfe',
+                            fontSize: 13,
+                            color: '#1e40af',
+                            lineHeight: 1.45,
+                        }}
+                    >
+                        <b>Демо-режим.</b> Змініть зони й картки праворуч — побачите, як виглядатиме
+                        сцена. Щоб створити гру для учнів у Miro, введіть код доступу нижче.
+                    </div>
+                )}
 
                 {/* Зони */}
                 <div style={{ marginBottom: 22 }}>
@@ -529,7 +555,7 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                             rows={7}
                             value={bulkText}
                             onChange={(e) => setBulkText(e.target.value)}
-                            placeholder="Кожен рядок — нова текстова картка..."
+                            placeholder={"2 + 2 = 4\n5 × 5 = 30\nСтолиця України — Київ\nВода кипить при 100 °C"}
                             style={{
                                 width: '100%',
                                 padding: 12,
@@ -542,8 +568,67 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                     )}
                 </div>
 
-                {/* Створення / результат */}
-                {!createdUrl ? (
+                {/* Створення / демо-розблокування / результат */}
+                {isTrial ? (
+                    <div
+                        style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            padding: 14,
+                            borderRadius: 12,
+                            background: '#fff7ed',
+                            border: '1px solid #fed7aa',
+                        }}
+                    >
+                        <div style={{ fontSize: 13, fontWeight: 600, color: '#9a3412' }}>
+                            Сподобалось? Введіть код, щоб створити гру для учнів
+                        </div>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                            <input
+                                type="text"
+                                value={trialCode}
+                                onChange={(e) => {
+                                    setTrialCode(e.target.value);
+                                    setTrialCodeError('');
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') void handleTrialUnlock();
+                                }}
+                                placeholder="Код доступу"
+                                style={{
+                                    flex: 1,
+                                    padding: '10px 12px',
+                                    borderRadius: 8,
+                                    border: '1px solid #fdba74',
+                                    fontSize: 14,
+                                    background: '#fff',
+                                }}
+                            />
+                            <button
+                                type="button"
+                                disabled={trialUnlocking || !trialCode.trim()}
+                                onClick={() => void handleTrialUnlock()}
+                                style={{
+                                    padding: '10px 14px',
+                                    borderRadius: 8,
+                                    border: 'none',
+                                    background: '#ea580c',
+                                    color: '#fff',
+                                    fontWeight: 700,
+                                    fontSize: 13,
+                                    cursor: trialUnlocking ? 'wait' : 'pointer',
+                                    opacity: !trialCode.trim() ? 0.6 : 1,
+                                }}
+                            >
+                                {trialUnlocking ? '...' : 'Розблокувати'}
+                            </button>
+                        </div>
+                        {trialCodeError && (
+                            <div style={{ fontSize: 12, color: '#dc2626' }}>{trialCodeError}</div>
+                        )}
+                    </div>
+                ) : !createdUrl ? (
                     <button
                         onClick={handleCreate}
                         disabled={loading}
@@ -703,7 +788,7 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                         marginBottom: 10,
                     }}
                 >
-                    👁️ Попередній перегляд (3D)
+                    {isTrial ? '🎮 Демо: потягніть картки' : '👁️ Попередній перегляд (3D)'}
                 </div>
                 <div
                     style={{
@@ -718,14 +803,20 @@ export function CreatorView({ themeId, onBack }: CreatorViewProps = {}) {
                         theme={activeTheme}
                         zones={debouncedZones}
                         cards={debouncedCards}
-                        isPreview
+                        isPreview={!isTrial}
                         onCardMove={(id, x, y) =>
                             setDebouncedCards((prev) =>
                                 prev.map((c) => (c.id === id ? { ...c, x, y } : c))
                             )
                         }
                         onCardDrop={() => {}}
-                        onCardToggleOpen={() => {}}
+                        onCardToggleOpen={(id) =>
+                            setDebouncedCards((prev) =>
+                                prev.map((c) =>
+                                    c.id === id ? { ...c, isOpen: !c.isOpen } : c
+                                )
+                            )
+                        }
                     />
                 </div>
             </div>

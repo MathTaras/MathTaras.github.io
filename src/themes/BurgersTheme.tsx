@@ -64,9 +64,6 @@ export function BurgerTableZone({ zone, position, width, isPreview }: ZoneVisual
                     zIndexRange={[10, 0]}
                     position={[0, 0.22, radius + 0.35]}
                     center
-                    sprite
-                    transform
-                    scale={0.38}
                     style={{ pointerEvents: 'none' }}
                 >
                     <div
@@ -76,7 +73,7 @@ export function BurgerTableZone({ zone, position, width, isPreview }: ZoneVisual
                             padding: '6px 28px',
                             borderRadius: 999,
                             fontWeight: 800,
-                            fontSize: 24,
+                            fontSize: 18,
                             color: '#1e293b',
                             whiteSpace: 'nowrap',
                             boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
@@ -155,31 +152,28 @@ export function BurgerCard({ card, isDragging }: CardVisualProps) {
                 <meshStandardMaterial color="#fde68a" />
             </mesh>
 
-            {/* Прапорець із завданням — Html (чіткий текст, як раніше) */}
+            {/* Прапорець із завданням — screen-space Html (без transform: надійно з frameloop=demand) */}
             <Html
                 zIndexRange={[40, 10]}
                 position={[0, 1.22, 0]}
                 center
-                sprite
-                transform
-                scale={0.35}
                 style={{ pointerEvents: 'none', userSelect: 'none' }}
             >
                 <div
                     style={{
-                        minWidth: 155,
-                        maxWidth: 260,
+                        minWidth: 120,
+                        maxWidth: 200,
                         background: '#fffbeb',
                         border: '3px solid #ea580c',
                         borderRadius: 12,
-                        padding: card.imageUrl ? '8px' : '10px 14px',
+                        padding: card.imageUrl ? '6px' : '8px 12px',
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
                         justifyContent: 'center',
                         textAlign: 'center',
                         fontWeight: 700,
-                        fontSize: 18,
+                        fontSize: 15,
                         color: '#1e293b',
                         boxShadow: '0 8px 20px rgba(0,0,0,0.18)',
                     }}

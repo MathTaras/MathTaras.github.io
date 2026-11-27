@@ -24,7 +24,11 @@ npm run dev
 
 ## Безпека (Supabase)
 
-Чернетка RLS, RPC кодів доступу й Storage: **`supabase/migrations/`**.  
-Застосувати вручну в Supabase SQL Editor перед production. Живі політики Dashboard з репо не підтягуються автоматично.
+Міграції в **`supabase/migrations/`** (застосувати вручну в SQL Editor):
+
+1. `001_security.sql` — RLS, `verify_access_code`, колонка `editor_token`  
+2. `002_play_editor_rpc.sql` — `play_patch_cards` + `editor_update_room`, без прямого UPDATE  
+
+Живі політики Dashboard з репо не підтягуються автоматично.
 
 Технічний аудит: **[AUDIT.md](./AUDIT.md)**.

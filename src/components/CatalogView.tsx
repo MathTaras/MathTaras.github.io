@@ -5,12 +5,15 @@ import type { ThemeId } from '../types';
 type CatalogViewProps = {
     unlockedThemes: ThemeId[];
     onSelectTheme: (themeId: ThemeId) => void;
+    /** Відкрити демо без коду — репетитор бачить сцену до покупки. */
+    onTryTheme: (themeId: ThemeId) => void;
     onUnlockWithCode: (themeId: ThemeId, code: string) => Promise<boolean>;
 };
 
 export function CatalogView({
     unlockedThemes,
     onSelectTheme,
+    onTryTheme,
     onUnlockWithCode,
 }: CatalogViewProps) {
     const themeList = Object.values(THEMES);
@@ -168,6 +171,7 @@ export function CatalogView({
                                                         setCodeError('');
                                                     }}
                                                     placeholder="Введіть код доступу"
+                                                    autoFocus
                                                     style={{
                                                         flex: 1,
                                                         padding: '10px 12px',
@@ -199,29 +203,67 @@ export function CatalogView({
                                                     {codeError}
                                                 </div>
                                             )}
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setUnlockingId(null);
+                                                    setCodeInput('');
+                                                    setCodeError('');
+                                                }}
+                                                style={{
+                                                    background: 'none',
+                                                    border: 'none',
+                                                    color: '#64748b',
+                                                    fontSize: 12,
+                                                    cursor: 'pointer',
+                                                    padding: 0,
+                                                    alignSelf: 'flex-start',
+                                                }}
+                                            >
+                                                ← Назад
+                                            </button>
                                         </div>
                                     ) : (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setUnlockingId(theme.id);
-                                                setCodeInput('');
-                                                setCodeError('');
-                                            }}
-                                            style={{
-                                                width: '100%',
-                                                padding: '12px 16px',
-                                                borderRadius: 10,
-                                                border: '1px solid #cbd5e1',
-                                                background: '#f8fafc',
-                                                color: '#0f172a',
-                                                fontWeight: 700,
-                                                fontSize: 14,
-                                                cursor: 'pointer',
-                                            }}
-                                        >
-                                            🔑 Ввести код доступу
-                                        </button>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                            <button
+                                                type="button"
+                                                onClick={() => onTryTheme(theme.id)}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '12px 16px',
+                                                    borderRadius: 10,
+                                                    border: 'none',
+                                                    background: '#2563eb',
+                                                    color: '#ffffff',
+                                                    fontWeight: 700,
+                                                    fontSize: 14,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                Спробувати безкоштовно →
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setUnlockingId(theme.id);
+                                                    setCodeInput('');
+                                                    setCodeError('');
+                                                }}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '10px 16px',
+                                                    borderRadius: 10,
+                                                    border: '1px solid #cbd5e1',
+                                                    background: '#f8fafc',
+                                                    color: '#0f172a',
+                                                    fontWeight: 600,
+                                                    fontSize: 13,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                Вже є код доступу
+                                            </button>
+                                        </div>
                                     )}
                                 </div>
                             </div>
